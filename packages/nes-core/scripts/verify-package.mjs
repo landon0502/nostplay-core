@@ -18,7 +18,7 @@ const requiredFiles = [
   'wasm/fceux.wasm',
 ];
 
-if (pkg.name !== 'nostplay-fceux-wasm') {
+if (pkg.name !== '@nostplay/nes-core') {
   throw new Error(`unexpected package name: ${pkg.name}`);
 }
 if (pkg.license !== 'GPL-2.0-or-later') {

@@ -7,7 +7,7 @@ COMMIT="$(tr -d '[:space:]' < "$PACKAGE/UPSTREAM_COMMIT.txt")"
 SRC="${FCEUX_SOURCE_DIR:-}"
 OUT_DIR="${SOURCE_ARCHIVE_DIR:-$PACKAGE/release}"
 VERSION="$(node -e 'process.stdout.write(require(process.argv[1]).version)' "$PACKAGE/package.json")"
-ARCHIVE="$OUT_DIR/nostplay-fceux-wasm-$VERSION-source.tar.gz"
+ARCHIVE="$OUT_DIR/nostplay-nes-core-$VERSION-source.tar.gz"
 
 if [[ -z "$SRC" ]]; then
   echo "FCEUX_SOURCE_DIR is required." >&2
@@ -27,7 +27,7 @@ if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]]; then
   exit 2
 fi
 
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nostplay-fceux-wasm-source.XXXXXX")"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nostplay-nes-core-source.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/upstream" "$STAGE/local" "$OUT_DIR"
 
@@ -37,10 +37,10 @@ cp "$PACKAGE/native/fceux_wasm.cpp" "$STAGE/upstream/src/drivers/libretro/fceux_
 cp "$PACKAGE/package.json" "$PACKAGE/README.md" "$PACKAGE/NOTICE.md" "$PACKAGE/SOURCE.md" \
   "$PACKAGE/THIRD_PARTY_NOTICES.md" "$PACKAGE/LICENSE" "$PACKAGE/UPSTREAM_COMMIT.txt" \
   "$STAGE/local/"
-cp -R "/src" "/scripts" "/native" "/local/"
+cp -R "$PACKAGE/src" "$PACKAGE/scripts" "$PACKAGE/native" "$STAGE/local/"
 
 cat > "$STAGE/SOURCE-MANIFEST.txt" <<MANIFEST
-Package: nostplay-fceux-wasm
+Package: @nostplay/nes-core
 Version: $VERSION
 Upstream: https://github.com/negativeExponent/libretro-fceux
 Commit: $COMMIT

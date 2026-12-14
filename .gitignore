@@ -2,3 +2,5 @@ node_modules/
 temp/
 release/
 *.tgz
+.DS_Store
+dist

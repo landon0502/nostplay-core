@@ -1,6 +1,6 @@
 # Open Source Notice
 
-`nostplay-fceux-wasm` is an independent WebAssembly packaging and JavaScript
+`@nostplay/nes-core` is an independent WebAssembly packaging and JavaScript
 adapter for FCEUX Libretro. It is not an official FCEUX release and is not
 endorsed by the FCEUX team.
 

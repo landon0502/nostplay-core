@@ -1,65 +1,25 @@
 {
-  "name": "nostplay-fceux-wasm",
-  "version": "0.1.0",
-  "description": "Host-agnostic FCEUX Libretro WebAssembly runtime for NES emulation.",
+  "name": "nostplay-rom-cores",
+  "version": "0.0.0",
+  "private": true,
+  "description": "pnpm workspace for host-agnostic Libretro WebAssembly ROM cores.",
   "type": "module",
-  "main": "./dist/index.js",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "default": "./dist/index.js"
-    },
-    "./wasm/fceux.wasm": "./wasm/fceux.wasm",
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "dist",
-    "src",
-    "native",
-    "scripts",
-    "test",
-    "wasm",
-    "README.md",
-    "CHANGELOG.md",
-    "NOTICE.md",
-    "SOURCE.md",
-    "THIRD_PARTY_NOTICES.md",
-    "tsconfig.json",
-    "LICENSE",
-    "UPSTREAM_COMMIT.txt"
-  ],
-  "sideEffects": false,
+  "packageManager": "pnpm@11.8.0",
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "pnpm": ">=11"
   },
   "scripts": {
-    "clean": "node ./scripts/clean.mjs",
-    "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "source:archive": "bash ./scripts/create-source-archive.sh",
-    "verify:package": "node ./scripts/verify-package.mjs",
-    "prepack": "npm run clean && npm run test",
-    "prepublishOnly": "npm run verify:package"
+    "prepare": "pnpm -r run build",
+    "clean": "pnpm -r run clean",
+    "build": "pnpm -r run build",
+    "test": "pnpm -r run test",
+    "verify:package": "pnpm -r run verify:package",
+    "source:archive": "pnpm --filter @nostplay/nes-core run source:archive",
+    "release": "pnpm -r run build && changeset publish",
+    "changeset": "changeset"
   },
-  "keywords": [
-    "nes",
-    "fceux",
-    "libretro",
-    "webassembly",
-    "wasm",
-    "emulator",
-    "typescript",
-    "browser"
-  ],
-  "author": "NostPlay contributors",
-  "license": "GPL-2.0-or-later",
   "devDependencies": {
-    "typescript": "^5.1.6"
-  },
-  "publishConfig": {
-    "access": "public"
+    "@changesets/cli": "^2.27.9"
   }
 }

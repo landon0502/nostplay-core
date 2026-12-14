@@ -1,7 +1,7 @@
 # Corresponding Source
 
 This document identifies the source code for the object code distributed in
-`nostplay-fceux-wasm`.
+`@nostplay/nes-core` (npm scoped package).
 
 ## Exact upstream revision
 
@@ -38,14 +38,14 @@ A distributor must attach the corresponding source archive to the same release
 page as the npm package. With a full Git checkout of the pinned upstream commit:
 
 ```bash
-FCEUX_SOURCE_DIR=/path/to/libretro-fceux npm run source:archive
+FCEUX_SOURCE_DIR=/path/to/libretro-fceux pnpm --filter @nostplay/nes-core run source:archive
 ```
 
 The command writes:
 
 ```text
-release/nostplay-fceux-wasm-<version>-source.tar.gz
-release/nostplay-fceux-wasm-<version>-source.tar.gz.sha256
+release/nostplay-nes-core-<version>-source.tar.gz
+release/nostplay-nes-core-<version>-source.tar.gz.sha256
 ```
 
 The archive contains the exact upstream tree at the pinned commit, the local
@@ -55,14 +55,17 @@ distributed.
 
 ## Rebuild
 
+Run from `packages/nes-core` (or prefix each command with
+`pnpm --filter @nostplay/nes-core` from the workspace root):
+
 ```bash
 EMSDK_DIR=/path/to/emsdk \
 FCEUX_SOURCE_DIR=/path/to/libretro-fceux \
 bash scripts/build-wasm.sh
 
-npm run build
-npm test
-npm run verify:package
+pnpm run build
+pnpm run test
+pnpm run verify:package
 ```
 
 The source checkout must be at the exact commit above. The build script rejects a
