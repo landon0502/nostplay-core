@@ -1,6 +1,6 @@
 {
   "name": "@nostplay/nes-core",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Host-agnostic FCEUX Libretro WebAssembly runtime for NES emulation.",
   "type": "module",
   "main": "./dist/index.js",

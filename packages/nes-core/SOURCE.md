@@ -21,6 +21,10 @@ to `src/drivers/libretro/fceux_wasm.cpp` in the fixed upstream tree. It provides
 - a synchronous frame ABI with RGBA8888 framebuffer output;
 - independent player 1 and player 2 joypad masks;
 - PCM, save-state, and battery-RAM accessors;
+- a cheat ABI (`fceux_wasm_cheat_abi_version`, `fceux_wasm_cheats_apply`,
+  `fceux_wasm_cheats_clear`, `fceux_wasm_read_ram`, `fceux_wasm_write_ram`) that
+  atomically replaces FCEUX native read-replacement and periodic RAM-write
+  cheats, clears them on ROM load/dispose, and reads/writes the 2KB internal RAM;
 - a no-op Libretro frontend environment limited to the packaged runtime.
 
 The build uses Emscripten with the flags documented in
@@ -30,7 +34,7 @@ distribution.
 ## Packaged binary
 
 - Artifact: `wasm/fceux.wasm`
-- SHA-256: `0b961e44209fa73404b5b291c3497f26b47c1e86782a08804d97a4cc5717a1ff`
+- SHA-256: `2dc0557d0bd1cd5bff52b1b732b09280aaa6b1530782a9c523f1df01fbad8435`
 
 ## Complete source archive for a release
 

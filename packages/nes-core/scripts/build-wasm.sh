@@ -23,7 +23,8 @@ if [[ ! -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
   exit 2
 fi
 
-if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+# 只有源码目录自身带 Git 元数据时才校验固定提交，避免命中外层仓库。
+if [[ -e "$SRC/.git" ]] && git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
   ACTUAL_COMMIT="$(git -C "$SRC" rev-parse HEAD)"
   if [[ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]]; then
     echo "FCEUX source commit mismatch: expected $EXPECTED_COMMIT, got $ACTUAL_COMMIT" >&2
@@ -114,7 +115,7 @@ for rel in "${LIBRETRO_C[@]}"; do
   emcc "${COMMON[@]}" -std=gnu11 -c "$file" -o "$obj"
 done
 
-EXPORTS='["_malloc","_free","_fceux_wasm_init","_fceux_wasm_load_rom","_fceux_wasm_reset","_fceux_wasm_set_buttons","_fceux_wasm_set_player_buttons","_fceux_wasm_run_frame","_fceux_wasm_framebuffer_ptr","_fceux_wasm_framebuffer_len","_fceux_wasm_framebuffer_width","_fceux_wasm_framebuffer_height","_fceux_wasm_audio_ptr","_fceux_wasm_audio_len","_fceux_wasm_audio_sample_rate","_fceux_wasm_audio_channels","_fceux_wasm_capture_state","_fceux_wasm_state_ptr","_fceux_wasm_state_len","_fceux_wasm_restore_state","_fceux_wasm_battery_ptr","_fceux_wasm_load_battery","_fceux_wasm_battery_len","_fceux_wasm_dispose"]'
+EXPORTS='["_malloc","_free","_fceux_wasm_init","_fceux_wasm_load_rom","_fceux_wasm_reset","_fceux_wasm_set_buttons","_fceux_wasm_set_player_buttons","_fceux_wasm_run_frame","_fceux_wasm_framebuffer_ptr","_fceux_wasm_framebuffer_len","_fceux_wasm_framebuffer_width","_fceux_wasm_framebuffer_height","_fceux_wasm_audio_ptr","_fceux_wasm_audio_len","_fceux_wasm_audio_sample_rate","_fceux_wasm_audio_channels","_fceux_wasm_capture_state","_fceux_wasm_state_ptr","_fceux_wasm_state_len","_fceux_wasm_restore_state","_fceux_wasm_battery_ptr","_fceux_wasm_load_battery","_fceux_wasm_battery_len","_fceux_wasm_dispose","_fceux_wasm_cheat_abi_version","_fceux_wasm_cheats_apply","_fceux_wasm_cheats_clear","_fceux_wasm_read_ram","_fceux_wasm_write_ram"]'
 em++ -O3 -std=c++11 --no-entry \
   -sSTANDALONE_WASM=1 \
   -sWASM=1 \

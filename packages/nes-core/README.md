@@ -54,6 +54,44 @@ console.log(frame.width, frame.height, frame.audioFrameCount);
 core.runFrame(FCEUX_INPUT.START, FCEUX_INPUT.A | FCEUX_INPUT.RIGHT);
 ```
 
+### Cheats (Game Genie / RAM codes)
+
+`supportsCheats()` reports whether the loaded WASM exposes the cheat ABI. The
+methods also exist for older `1.0.0` binaries and degrade safely
+(`supportsCheats() === false`, `readRam() === -1`, `writeRam() === false`,
+`applyCheats()` throws `CHEAT_UNAVAILABLE`).
+
+```ts
+if (core.supportsCheats()) {
+  // Replace the whole native list atomically. Entries are validated before the
+  // core is touched, so a rejected call leaves the previous list applied.
+  core.applyCheats([
+    // Read replacement (Game Genie / PATCH): compare -1 means unconditional.
+    { address: 0x8f3a, value: 0x42, compare: -1, mode: 1, enabled: true },
+    // Conditional read replacement: only replaces reads returning 0x33.
+    { address: 0x0010, value: 0x77, compare: 0x33, mode: 1, enabled: true },
+    // Periodic RAM write (FREEZE, zero-page address).
+    { address: 0x0020, value: 0x5a, mode: 0, enabled: true },
+  ]);
+
+  // Direct 2KB internal RAM access (0x0000–0x07FF).
+  const hp = core.readRam(0x0043);
+  core.writeRam(0x0043, 0xff);
+
+  core.clearCheats();
+}
+```
+
+- `FceuxCheatEntry`: `address` (`0x0000`–`0xFFFF`), `value` (`0x00`–`0xFF`),
+  optional `compare` (`-1` default, or `0x00`–`0xFF`), optional `mode`
+  (`0` = periodic RAM write, `1` = read replacement; default `0` for zero page,
+  otherwise `1`), optional `enabled` (default `true`).
+- At most `FCEUX_CHEAT_ENTRY_LIMIT` (256) entries per call.
+- `clearCheats()` is idempotent; loading another ROM or disposing also clears
+  native cheats.
+- `readRam()`/`writeRam()` cover the NES internal 2KB RAM only; out-of-range
+  access, unloaded ROMs, and legacy binaries return `-1`/`false`.
+
 Copy `node_modules/@nostplay/nes-core/wasm/fceux.wasm` into the host's static
 asset pipeline, or expose the package export
 `@nostplay/nes-core/wasm/fceux.wasm` through the bundler.
@@ -80,6 +118,9 @@ const core = new FceuxCore({
 - `getAudioSamples` returns signed 16-bit interleaved stereo PCM.
 - Frame and audio views are invalidated by the next `runFrame`.
 - `saveState` and `getBatterySave` return independent copies.
+- `supportsCheats`, `applyCheats`, `clearCheats`, `readRam`, and `writeRam`
+  implement the optional cheat ABI described below; `applyCheats` replaces the
+  FCEUX native cheat list atomically and throws on invalid entries.
 - `dispose` is idempotent.
 - `FCEUX_SUPPORTED_MAPPERS` lists the 235 mapper entries enabled in this
   packaged FCEUX 2.7.0 build.

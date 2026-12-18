@@ -46,9 +46,15 @@ export const FCEUX_SUPPORTED_MAPPERS: readonly number[] = [
 ];
 
 export const FCEUX_STATE_VERSION = 'fceux-libretro-state-v1';
+/** 金手指 ABI 版本；`supportsCheats()` 为真时与 WASM 导出一致。 */
+export const FCEUX_CHEAT_ABI_VERSION = 1;
+/** 单次 `applyCheats` 可提交的最大原生条目数。 */
+export const FCEUX_CHEAT_ENTRY_LIMIT = 256;
 
 const AUDIO_CHANNELS = 2;
 const BYTES_PER_PIXEL = 4;
+const INTERNAL_RAM_SIZE = 0x800;
+const CHEAT_ENTRY_BYTES = 8;
 
 export type FceuxWasmInstanceFactory = (
   imports: WebAssembly.Imports,
@@ -66,6 +72,22 @@ export interface FceuxCoreOptions {
   instantiate: FceuxWasmInstanceFactory;
   /** 可选阶段回调，只用于诊断，不允许改变核心状态。 */
   onStage?: (stage: FceuxStage) => void;
+}
+
+export interface FceuxCheatEntry {
+  /** NES CPU 地址 `0x0000`–`0xFFFF`。 */
+  address: number;
+  /** 替换或写入的字节 `0x00`–`0xFF`。 */
+  value: number;
+  /** 读替换比较值 `0x00`–`0xFF`；`-1` 表示无条件。默认 `-1`。 */
+  compare?: number;
+  /**
+   * FCEUX 原生类型：`0` 每帧写入 RAM（零页冻结），`1` 读替换。
+   * 省略时零页地址用 `0`，其余地址用 `1`。
+   */
+  mode?: 0 | 1;
+  /** 是否启用，默认 `true`。 */
+  enabled?: boolean;
 }
 
 export interface FceuxFrameResult {
@@ -88,7 +110,9 @@ export type FceuxCoreErrorCode =
   | 'STATE_UNAVAILABLE'
   | 'STATE_RESTORE_FAILED'
   | 'BATTERY_RESTORE_FAILED'
-  | 'RESET_FAILED';
+  | 'RESET_FAILED'
+  | 'CHEAT_UNAVAILABLE'
+  | 'CHEAT_APPLY_FAILED';
 
 /** 带稳定错误码的核心异常，宿主可据此区分 ABI、ROM 和状态恢复失败。 */
 export class FceuxCoreError extends Error {
@@ -128,6 +152,12 @@ interface FceuxWasmExports {
   fceux_wasm_battery_len(): number;
   fceux_wasm_load_battery(pointer: number, length: number): number;
   fceux_wasm_dispose(): void;
+  /** 金手指 ABI 为可选扩展：旧 1.0.0 二进制不导出这些函数。 */
+  fceux_wasm_cheat_abi_version?(): number;
+  fceux_wasm_cheats_apply?(pointer: number, count: number): number;
+  fceux_wasm_cheats_clear?(): void;
+  fceux_wasm_read_ram?(address: number): number;
+  fceux_wasm_write_ram?(address: number, value: number): number;
 }
 
 /**
@@ -315,6 +345,126 @@ export class FceuxCore {
     }
   }
 
+  /** 当前 WASM 是否导出完整金手指 ABI v1；旧二进制返回 `false`。 */
+  supportsCheats(): boolean {
+    const wasm = this.wasm;
+    if (!wasm) return false;
+    if (
+      typeof wasm.fceux_wasm_cheat_abi_version !== 'function'
+      || typeof wasm.fceux_wasm_cheats_apply !== 'function'
+      || typeof wasm.fceux_wasm_cheats_clear !== 'function'
+      || typeof wasm.fceux_wasm_read_ram !== 'function'
+      || typeof wasm.fceux_wasm_write_ram !== 'function'
+    ) {
+      return false;
+    }
+    return wasm.fceux_wasm_cheat_abi_version() >= FCEUX_CHEAT_ABI_VERSION;
+  }
+
+  /**
+   * 原子替换 FCEUX 原生金手指列表。
+   * 全部条目先校验再写入 WASM；非法条目、未加载 ROM 或 ABI 缺失时抛出异常，
+   * 且不会保留半套规则。
+   */
+  applyCheats(entries: readonly FceuxCheatEntry[]): void {
+    const wasm = this.wasm;
+    const apply = wasm?.fceux_wasm_cheats_apply;
+    if (!wasm || typeof apply !== 'function' || !this.supportsCheats()) {
+      throw new FceuxCoreError('CHEAT_UNAVAILABLE', 'FCEUX ABI 不支持金手指');
+    }
+    if (!Array.isArray(entries)) {
+      throw new FceuxCoreError('CHEAT_APPLY_FAILED', 'FCEUX 金手指列表必须是数组');
+    }
+    if (entries.length > FCEUX_CHEAT_ENTRY_LIMIT) {
+      throw new FceuxCoreError(
+        'CHEAT_APPLY_FAILED',
+        `FCEUX 金手指条目超过上限：${entries.length} > ${FCEUX_CHEAT_ENTRY_LIMIT}`,
+      );
+    }
+    const normalized: Array<{
+      address: number;
+      value: number;
+      enabled: boolean;
+      compare: number;
+      mode: 0 | 1;
+    }> = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', 'FCEUX 金手指条目格式无效');
+      }
+      if (!isIntegerInRange(entry.address, 0, 0xffff)) {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', `FCEUX 金手指地址无效：${entry.address}`);
+      }
+      if (!isIntegerInRange(entry.value, 0, 0xff)) {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', `FCEUX 金手指数值无效：${entry.value}`);
+      }
+      const compare = entry.compare === undefined ? -1 : entry.compare;
+      if (!isIntegerInRange(compare, -1, 0xff)) {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', `FCEUX 金手指比较值无效：${compare}`);
+      }
+      const mode = entry.mode === undefined ? (entry.address < 0x100 ? 0 : 1) : entry.mode;
+      if (mode !== 0 && mode !== 1) {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', `FCEUX 金手指模式无效：${mode}`);
+      }
+      const enabled = entry.enabled === undefined ? true : entry.enabled;
+      if (typeof enabled !== 'boolean') {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', 'FCEUX 金手指启用状态必须是布尔值');
+      }
+      normalized.push({ address: entry.address, value: entry.value, enabled, compare, mode });
+    }
+
+    const byteLength = normalized.length * CHEAT_ENTRY_BYTES;
+    const pointer = byteLength > 0 ? wasm.malloc(byteLength) : 0;
+    if (byteLength > 0 && !pointer) {
+      throw new FceuxCoreError('CHEAT_APPLY_FAILED', 'FCEUX 金手指内存分配失败');
+    }
+    try {
+      if (byteLength > 0) {
+        const view = new DataView(wasm.memory.buffer, pointer, byteLength);
+        normalized.forEach((entry, index) => {
+          const offset = index * CHEAT_ENTRY_BYTES;
+          view.setUint16(offset, entry.address, true);
+          view.setUint8(offset + 2, entry.value);
+          view.setUint8(offset + 3, entry.enabled ? 1 : 0);
+          view.setInt16(offset + 4, entry.compare, true);
+          view.setUint8(offset + 6, entry.mode);
+          view.setUint8(offset + 7, 0);
+        });
+      }
+      const result = apply(pointer, normalized.length);
+      if (result !== 0) {
+        throw new FceuxCoreError('CHEAT_APPLY_FAILED', `FCEUX 金手指应用失败：${result}`);
+      }
+    } finally {
+      if (pointer) wasm.free(pointer);
+    }
+  }
+
+  /** 清空 FCEUX 原生金手指列表；旧二进制或未初始化时为空操作。 */
+  clearCheats(): void {
+    const wasm = this.wasm;
+    if (!wasm || typeof wasm.fceux_wasm_cheats_clear !== 'function') return;
+    wasm.fceux_wasm_cheats_clear();
+  }
+
+  /** 直接读取 NES 内置 2KB RAM；越界、未加载 ROM 或旧二进制返回 `-1`。 */
+  readRam(address: number): number {
+    const wasm = this.wasm;
+    if (!wasm || typeof wasm.fceux_wasm_read_ram !== 'function') return -1;
+    if (!isIntegerInRange(address, 0, INTERNAL_RAM_SIZE - 1)) return -1;
+    const value = wasm.fceux_wasm_read_ram(address);
+    return isIntegerInRange(value, 0, 0xff) ? value : -1;
+  }
+
+  /** 直接写入 NES 内置 2KB RAM；越界、未加载 ROM、旧二进制或值非法返回 `false`。 */
+  writeRam(address: number, value: number): boolean {
+    const wasm = this.wasm;
+    if (!wasm || typeof wasm.fceux_wasm_write_ram !== 'function') return false;
+    if (!isIntegerInRange(address, 0, INTERNAL_RAM_SIZE - 1)) return false;
+    if (!isIntegerInRange(value, 0, 0xff)) return false;
+    return wasm.fceux_wasm_write_ram(address, value) === 1;
+  }
+
   /** 释放 FCEUX 游戏和 Libretro 运行时；重复调用安全。 */
   dispose(): void {
     try {
@@ -378,6 +528,11 @@ export class FceuxCore {
       throw new FceuxCoreError('ABI_MISSING', `FCEUX ABI 缺少导出：${missing.join(', ')}`);
     }
   }
+}
+
+/** 严格整数范围校验；用于金手指与 RAM ABI 的入参拦截。 */
+function isIntegerInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
 /**

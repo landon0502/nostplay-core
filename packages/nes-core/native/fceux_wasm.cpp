@@ -7,7 +7,13 @@
 #include <string.h>
 #include <vector>
 
+#include <string>
+
 #include "libretro.h"
+#include "types.h"
+#include "fceu.h"
+#include "cheat.h"
+#include "driver.h"
 
 extern "C" void fceux_wasm_set_rom(const uint8_t* data, size_t size);
 
@@ -15,8 +21,44 @@ namespace {
 constexpr unsigned kMaxWidth = 512;
 constexpr unsigned kMaxHeight = 480;
 constexpr size_t kFrameBytes = kMaxWidth * kMaxHeight * 4;
+constexpr size_t kCheatEntryBytes = 8;
+constexpr size_t kMaxCheatEntries = 256;
+constexpr uint32_t kInternalRamSize = 0x800;
 
 uint32_t gButtons[2] = {0, 0};
+
+struct CheatEntry {
+  uint32_t address;
+  uint8_t value;
+  uint8_t enabled;
+  int compare;
+  uint8_t mode;
+};
+
+/**
+ * 解码 ABI 单条金手指（8 字节小端）：
+ * [0..1] address u16，[2] value u8，[3] enabled u8(0/1)，
+ * [4..5] compare i16(-1 表示无条件)，[6] mode u8(0=周期写 RAM, 1=读替换)，[7] 保留。
+ */
+bool decodeCheatEntry(const uint8_t* data, CheatEntry* out) {
+  const uint32_t address =
+      static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8);
+  const uint32_t value = data[2];
+  const uint32_t enabled = data[3];
+  const uint32_t compareRaw =
+      static_cast<uint32_t>(data[4]) | (static_cast<uint32_t>(data[5]) << 8);
+  const int compare = compareRaw >= 0x8000u
+      ? static_cast<int>(compareRaw) - 0x10000
+      : static_cast<int>(compareRaw);
+  const uint32_t mode = data[6];
+  if (enabled > 1u || compare < -1 || compare > 0xFF || mode > 1u) return false;
+  out->address = address;
+  out->value = static_cast<uint8_t>(value);
+  out->enabled = static_cast<uint8_t>(enabled);
+  out->compare = compare;
+  out->mode = static_cast<uint8_t>(mode);
+  return true;
+}
 bool gInitialized = false;
 bool gLoaded = false;
 unsigned gFrameWidth = 256;
@@ -155,6 +197,8 @@ bool environmentCallback(unsigned command, void* data) {
 
 extern "C" {
 
+void fceux_wasm_cheats_clear();
+
 /** 初始化 Libretro 前端回调和 FCEUX 核心。 */
 void fceux_wasm_init() {
   if (gInitialized) return;
@@ -181,7 +225,56 @@ int fceux_wasm_load_rom(const uint8_t* data, size_t size) {
   if (!retro_load_game(&info)) return -2;
   gLoaded = true;
   gFrameReady = false;
+  // 新 ROM 不允许继承上一个游戏的读替换处理器和周期写入列表。
+  fceux_wasm_cheats_clear();
   return 0;
+}
+
+/** 金手指 ABI 版本；后续扩展时递增，0 表示不支持。 */
+unsigned fceux_wasm_cheat_abi_version() { return 1; }
+
+/**
+ * 原子替换 FCEUX 原生金手指列表。
+ * 返回 0 成功；-1 参数无效；-2 尚未加载 ROM。校验失败时保留现有列表。
+ */
+int fceux_wasm_cheats_apply(const uint8_t* data, size_t count) {
+  if (!gLoaded) return -2;
+  if (count > kMaxCheatEntries) return -1;
+  if (count > 0 && !data) return -1;
+  CheatEntry entries[kMaxCheatEntries];
+  for (size_t i = 0; i < count; ++i) {
+    if (!decodeCheatEntry(data + i * kCheatEntryBytes, &entries[i])) return -1;
+  }
+  FCEU_DeleteAllCheats();
+  for (size_t i = 0; i < count; ++i) {
+    const CheatEntry& entry = entries[i];
+    FCEUI_AddCheat("", entry.address, entry.value, entry.compare, entry.mode,
+                   entry.enabled, false);
+  }
+  // 批量添加后统一重建读处理器，避免逐条 RebuildSubCheats 叠加。
+  FCEU_PowerCheats();
+  // WASM 无文件系统，禁止退出时尝试写 .cht 文件。
+  savecheats = 0;
+  return 0;
+}
+
+void fceux_wasm_cheats_clear() {
+  if (!gInitialized) return;
+  FCEU_DeleteAllCheats();
+  savecheats = 0;
+}
+
+/** 直接读取 NES 内置 2KB RAM；越界或未加载 ROM 返回 -1。 */
+int fceux_wasm_read_ram(uint32_t address) {
+  if (!gLoaded || !RAM || address >= kInternalRamSize) return -1;
+  return static_cast<int>(RAM[address]);
+}
+
+/** 直接写入 NES 内置 2KB RAM；越界、未加载 ROM 或值超界返回 0。 */
+int fceux_wasm_write_ram(uint32_t address, uint32_t value) {
+  if (!gLoaded || !RAM || address >= kInternalRamSize || value > 0xffu) return 0;
+  RAM[address] = static_cast<uint8_t>(value);
+  return 1;
 }
 
 int fceux_wasm_reset() {
@@ -257,6 +350,7 @@ size_t fceux_wasm_battery_len() {
 }
 
 void fceux_wasm_dispose() {
+  if (gInitialized) fceux_wasm_cheats_clear();
   if (gLoaded) {
     retro_unload_game();
     gLoaded = false;
