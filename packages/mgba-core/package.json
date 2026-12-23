@@ -30,7 +30,8 @@
     "tsconfig.json",
     "UPSTREAM_COMMIT.txt",
     "LICENSE",
-    "licenses"
+    "licenses",
+    "README.zh-CN.md"
   ],
   "sideEffects": false,
   "engines": {
@@ -65,5 +66,13 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/landon0502/nostplay-core.git"
+  },
+  "homepage": "https://github.com/landon0502/nostplay-core#readme",
+  "bugs": {
+    "url": "https://github.com/landon0502/nostplay-core/issues"
   }
 }

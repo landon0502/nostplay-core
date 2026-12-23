@@ -1,0 +1,78 @@
+{
+  "name": "@nostplay/neo-core",
+  "version": "1.0.0",
+  "description": "Host-agnostic Geolith WebAssembly runtime for Neo Geo AES/MVS emulation.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./wasm/neo.wasm": "./wasm/neo.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "native",
+    "scripts",
+    "test",
+    "wasm",
+    "README.md",
+    "CHANGELOG.md",
+    "NOTICE.md",
+    "SOURCE.md",
+    "THIRD_PARTY_NOTICES.md",
+    "tsconfig.json",
+    "UPSTREAM_COMMIT.txt",
+    "LICENSE",
+    "licenses",
+    "README.zh-CN.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "clean": "node ./scripts/clean.mjs",
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm run build && node --test test/*.test.mjs",
+    "source:archive": "bash ./scripts/create-source-archive.sh",
+    "verify:package": "node ./scripts/verify-package.mjs",
+    "prepack": "pnpm run clean && pnpm run test",
+    "prepublishOnly": "pnpm run verify:package"
+  },
+  "keywords": [
+    "neogeo",
+    "neo-geo",
+    "aes",
+    "mvs",
+    "geolith",
+    "webassembly",
+    "wasm",
+    "emulator",
+    "rom-core",
+    "typescript",
+    "browser"
+  ],
+  "author": "NostPlay contributors",
+  "license": "BSD-3-Clause AND MIT",
+  "devDependencies": {
+    "typescript": "^5.1.6"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/landon0502/nostplay-core.git"
+  },
+  "homepage": "https://github.com/landon0502/nostplay-core#readme",
+  "bugs": {
+    "url": "https://github.com/landon0502/nostplay-core/issues"
+  }
+}

@@ -1,5 +1,7 @@
 # @nostplay/nes-core
 
+[Chinese](README.zh-CN.md)
+
 A host-agnostic FCEUX Libretro WebAssembly runtime for NES emulation. The package
 does not import Cocos, WeChat, DOM, or Node APIs in its runtime core. The host
 injects a WASM instance factory and decides how to load, render, and play audio.

@@ -1,6 +1,6 @@
-// mGBA 的最小 WASM 宿主 ABI。
-// 直接调用 mGBA 公共 core API：内存 ROM 加载、逐帧运行、RGBA 帧缓冲、输入、
-// 音频、快照、电池存档、BIOS 注入与金手指。不依赖 DOM、文件系统或线程。
+// Minimal WASM host ABI for mGBA.
+// Calls mGBA public core API directly: in-memory ROM loading, frame stepping, RGBA framebuffer, input,
+// audio, snapshots, battery saves, BIOS injection and cheats. No DOM, filesystem or threads.
 
 #include <stdint.h>
 #include <stddef.h>
@@ -22,7 +22,7 @@
 
 extern "C" {
 
-// 与 TS 侧 MgbaCoreError.code 一一对应。
+// One-to-one with TS-side MgbaCoreError.code.
 enum MgbaWasmStatus {
   MGBA_WASM_OK = 0,
   MGBA_WASM_ERR_NOT_INITIALIZED = 1,
@@ -97,8 +97,8 @@ void noopLogger(struct mLogger* logger, int category, enum mLogLevel level,
 
 struct mLogger gLogger;
 
-// 项目输入位序：A,B,SELECT,START,UP,DOWN,LEFT,RIGHT,L,R（位 0..9）。
-// mGBA/Libretro 按键枚举位序：A,B,SELECT,START,RIGHT,LEFT,UP,DOWN,R,L。
+// Project input bit order: A,B,SELECT,START,UP,DOWN,LEFT,RIGHT,L,R (bits 0..9).
+// mGBA/Libretro button enum order: A,B,SELECT,START,RIGHT,LEFT,UP,DOWN,R,L.
 uint32_t translateButtons(uint32_t mask, enum mPlatform platform) {
   uint32_t keys = 0;
   if (mask & (1u << 0)) keys |= 1u << GBA_KEY_A;
@@ -310,7 +310,7 @@ int mgba_wasm_load_rom(const uint8_t* data, size_t length) {
     }
 
   if (!core->loadROM(core, romVf)) {
-    // loadROM 失败时 mGBA 可能尚未接管 VFile；先 deinit 再释放容器。
+    // loadROM may fail before mGBA takes ownership of VFile; deinit first, then release the container.
     mCoreConfigDeinit(&core->config);
     core->deinit(core);
     gState.core = nullptr;

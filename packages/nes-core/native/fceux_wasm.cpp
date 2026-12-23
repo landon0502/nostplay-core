@@ -1,5 +1,5 @@
-// FCEUX Libretro 的最小 WASM 宿主 ABI。
-// 只保留加载内存 ROM、逐帧运行、RGBA 帧缓冲、输入和快照，不依赖 DOM/文件系统。
+// Minimal WASM host ABI for FCEUX Libretro.
+// Keep only in-memory ROM loading, frame stepping, RGBA framebuffer, input and snapshots; no DOM/filesystem.
 
 #include <stdint.h>
 #include <stddef.h>
@@ -36,9 +36,9 @@ struct CheatEntry {
 };
 
 /**
- * 解码 ABI 单条金手指（8 字节小端）：
+ * Decode one ABI cheat entry (8 bytes, little-endian):
  * [0..1] address u16，[2] value u8，[3] enabled u8(0/1)，
- * [4..5] compare i16(-1 表示无条件)，[6] mode u8(0=周期写 RAM, 1=读替换)，[7] 保留。
+ * [4..5] compare i16 (-1 means unconditional), [6] mode u8 (0=periodic RAM write, 1=read replacement), [7] reserved.
  */
 bool decodeCheatEntry(const uint8_t* data, CheatEntry* out) {
   const uint32_t address =
@@ -77,7 +77,7 @@ void videoCallback(const void* data, unsigned width, unsigned height, size_t pit
   if (!data || data == RETRO_HW_FRAME_BUFFER_VALID) return;
   if (width == 0 || height == 0 || width > kMaxWidth || height > kMaxHeight) return;
 
-  // FRONTEND_SUPPORTS_ARGB888 下 FCEUX 输出 32 位 XRGB 像素，转换为 Cocos 需要的 RGBA。
+  // FRONTEND_SUPPORTS_ARGB888 makes FCEUX output 32-bit XRGB pixels; convert to RGBA for Cocos.
   const unsigned* source = static_cast<const unsigned*>(data);
   const size_t sourcePitch = pitch / sizeof(unsigned);
   for (unsigned y = 0; y < height; ++y) {
@@ -121,7 +121,7 @@ int16_t inputStateCallback(unsigned port, unsigned device, unsigned index, unsig
     case RETRO_DEVICE_ID_JOYPAD_LEFT: bit = 1u << 6; break;
     case RETRO_DEVICE_ID_JOYPAD_RIGHT: bit = 1u << 7; break;
     case RETRO_DEVICE_ID_JOYPAD_MASK: {
-      // gButtons 使用项目 NES 位序，Libretro bitmask 使用自己的按钮位序，必须显式转换。
+      // gButtons uses the project NES bit order while Libretro bitmask uses its own; convert explicitly.
       uint32_t mask = 0;
       if (buttons & (1u << 0)) mask |= 1u << RETRO_DEVICE_ID_JOYPAD_A;
       if (buttons & (1u << 1)) mask |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
@@ -199,7 +199,7 @@ extern "C" {
 
 void fceux_wasm_cheats_clear();
 
-/** 初始化 Libretro 前端回调和 FCEUX 核心。 */
+/** Initialize Libretro frontend callbacks and the FCEUX core. */
 void fceux_wasm_init() {
   if (gInitialized) return;
   retro_set_environment(environmentCallback);
@@ -213,7 +213,7 @@ void fceux_wasm_init() {
   gInitialized = true;
 }
 
-/** 从 WASM 内存复制 ROM 并以虚拟文件名 memory.nes 启动。 */
+/** Copy a ROM from WASM memory and boot it with virtual filename memory.nes. */
 int fceux_wasm_load_rom(const uint8_t* data, size_t size) {
   if (!gInitialized) fceux_wasm_init();
   if (!data || size == 0) return -1;
@@ -225,17 +225,17 @@ int fceux_wasm_load_rom(const uint8_t* data, size_t size) {
   if (!retro_load_game(&info)) return -2;
   gLoaded = true;
   gFrameReady = false;
-  // 新 ROM 不允许继承上一个游戏的读替换处理器和周期写入列表。
+  // A new ROM must not inherit the previous game's read handlers or periodic write list.
   fceux_wasm_cheats_clear();
   return 0;
 }
 
-/** 金手指 ABI 版本；后续扩展时递增，0 表示不支持。 */
+/** Cheat ABI version; increment on extensions, 0 means unsupported. */
 unsigned fceux_wasm_cheat_abi_version() { return 1; }
 
 /**
- * 原子替换 FCEUX 原生金手指列表。
- * 返回 0 成功；-1 参数无效；-2 尚未加载 ROM。校验失败时保留现有列表。
+ * Atomically replace the native FCEUX cheat list.
+ * Returns 0 on success; -1 invalid argument; -2 ROM not loaded. Failed validation keeps the existing list.
  */
 int fceux_wasm_cheats_apply(const uint8_t* data, size_t count) {
   if (!gLoaded) return -2;
@@ -251,9 +251,9 @@ int fceux_wasm_cheats_apply(const uint8_t* data, size_t count) {
     FCEUI_AddCheat("", entry.address, entry.value, entry.compare, entry.mode,
                    entry.enabled, false);
   }
-  // 批量添加后统一重建读处理器，避免逐条 RebuildSubCheats 叠加。
+  // Rebuild read handlers once after batch add to avoid stacking RebuildSubCheats per entry.
   FCEU_PowerCheats();
-  // WASM 无文件系统，禁止退出时尝试写 .cht 文件。
+  // WASM has no filesystem; never try to write .cht files on exit.
   savecheats = 0;
   return 0;
 }
@@ -264,13 +264,13 @@ void fceux_wasm_cheats_clear() {
   savecheats = 0;
 }
 
-/** 直接读取 NES 内置 2KB RAM；越界或未加载 ROM 返回 -1。 */
+/** Read NES internal 2KB RAM directly; returns -1 on out-of-range or unloaded ROM. */
 int fceux_wasm_read_ram(uint32_t address) {
   if (!gLoaded || !RAM || address >= kInternalRamSize) return -1;
   return static_cast<int>(RAM[address]);
 }
 
-/** 直接写入 NES 内置 2KB RAM；越界、未加载 ROM 或值超界返回 0。 */
+/** Write NES internal 2KB RAM directly; returns 0 on out-of-range, unloaded ROM or invalid value. */
 int fceux_wasm_write_ram(uint32_t address, uint32_t value) {
   if (!gLoaded || !RAM || address >= kInternalRamSize || value > 0xffu) return 0;
   RAM[address] = static_cast<uint8_t>(value);
@@ -287,7 +287,7 @@ int fceux_wasm_reset() {
   return 0;
 }
 
-/** 分别写入 P1/P2 输入；端口越界时忽略，避免损坏核心状态。 */
+/** Write P1/P2 input separately; out-of-range ports are ignored to avoid corrupting core state. */
 void fceux_wasm_set_player_buttons(uint32_t port, uint32_t mask) {
   if (port > 1) return;
   gButtons[port] = mask & 0xffu;
@@ -313,7 +313,7 @@ size_t fceux_wasm_audio_len() { return gAudio.size(); }
 unsigned fceux_wasm_audio_sample_rate() { return 44100; }
 unsigned fceux_wasm_audio_channels() { return 2; }
 
-/** 生成完整 FCEUX 快照，并返回快照长度。 */
+/** Generate a complete FCEUX snapshot and return its length. */
 size_t fceux_wasm_capture_state() {
   if (!gLoaded) return 0;
   const size_t size = retro_serialize_size();

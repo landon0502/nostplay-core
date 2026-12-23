@@ -1,5 +1,7 @@
 # @nostplay/mgba-core
 
+[Chinese](README.zh-CN.md)
+
 A host-agnostic mGBA WebAssembly runtime for GBA, GB and GBC emulation. The
 package does not import Cocos, WeChat, DOM, or Node APIs in its runtime core.
 The host injects a WASM instance factory and decides how to load, render, and

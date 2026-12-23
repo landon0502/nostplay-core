@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 模块职责：从固定 mGBA 源码构建内存 ROM WASM，并输出可校验的 ABI 产物。
+# Module responsibility: build an in-memory ROM WASM from pinned mGBA sources and emit a verifiable ABI artifact.
 PACKAGE="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${MGBA_SOURCE_DIR:-}"
 OUT="$PACKAGE/wasm"
@@ -23,7 +23,7 @@ if [[ ! -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
   exit 2
 fi
 
-# 只有源码目录自身带 Git 元数据时才校验固定提交，避免命中外层仓库。
+# Only verify the pinned commit when the source directory has its own Git metadata, avoiding an outer repository.
 if [[ -e "$SRC/.git" ]] && git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
   ACTUAL_COMMIT="$(git -C "$SRC" rev-parse HEAD)"
   if [[ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]]; then

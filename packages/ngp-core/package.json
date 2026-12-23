@@ -1,0 +1,79 @@
+{
+  "name": "@nostplay/ngp-core",
+  "version": "1.0.0",
+  "description": "Host-agnostic Beetle NGP (Mednafen NGP) WebAssembly runtime for Neo Geo Pocket / Color emulation.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./wasm/ngp.wasm": "./wasm/ngp.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "native",
+    "scripts",
+    "test",
+    "wasm",
+    "README.md",
+    "CHANGELOG.md",
+    "NOTICE.md",
+    "SOURCE.md",
+    "THIRD_PARTY_NOTICES.md",
+    "tsconfig.json",
+    "UPSTREAM_COMMIT.txt",
+    "LICENSE",
+    "licenses",
+    "README.zh-CN.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "clean": "node ./scripts/clean.mjs",
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm run build && node --test test/*.test.mjs",
+    "source:archive": "bash ./scripts/create-source-archive.sh",
+    "verify:package": "node ./scripts/verify-package.mjs",
+    "prepack": "pnpm run clean && pnpm run test",
+    "prepublishOnly": "pnpm run verify:package"
+  },
+  "keywords": [
+    "ngp",
+    "ngpc",
+    "neogeo-pocket",
+    "beetle-ngp",
+    "mednafen",
+    "libretro",
+    "webassembly",
+    "wasm",
+    "emulator",
+    "rom-core",
+    "typescript",
+    "browser"
+  ],
+  "author": "NostPlay contributors",
+  "license": "GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT",
+  "devDependencies": {
+    "typescript": "^5.1.6"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/landon0502/nostplay-core.git"
+  },
+  "homepage": "https://github.com/landon0502/nostplay-core#readme",
+  "bugs": {
+    "url": "https://github.com/landon0502/nostplay-core/issues"
+  }
+}

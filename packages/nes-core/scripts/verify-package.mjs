@@ -7,6 +7,7 @@ const requiredFiles = [
   'LICENSE',
   'NOTICE.md',
   'README.md',
+  'README.zh-CN.md',
   'SOURCE.md',
   'THIRD_PARTY_NOTICES.md',
   'UPSTREAM_COMMIT.txt',

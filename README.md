@@ -4,20 +4,30 @@ Host-agnostic Libretro WebAssembly ROM cores, packaged as a pnpm workspace. Each
 core is a standalone, framework-free npm package: the host injects a WASM
 instance factory and owns rendering, audio, and input plumbing.
 
+English | [Chinese](README.zh-CN.md)
+
 ## Packages
 
 | Package | Core | Upstream | License | Status |
 | --- | --- | --- | --- | --- |
 | [`@nostplay/nes-core`](packages/nes-core/README.md) | FCEUX (NES / Famicom) | [libretro-fceux](https://github.com/negativeExponent/libretro-fceux) @ `358c0f9` | `GPL-2.0-or-later` | 1.0.0 |
+| [`@nostplay/mgba-core`](packages/mgba-core/README.md) | mGBA (GBA / GB / GBC) | [mGBA](https://github.com/mgba-emu/mgba) @ `26b7884` (0.10.5) | `MPL-2.0 AND LGPL-2.1-or-later AND BSD-3-Clause` | 1.0.0 |
+| [`@nostplay/nds-core`](packages/nds-core/README.md) | melonDS (NDS) | [melonDS](https://github.com/melonDS-emu/melonDS) @ `b86390e` (1.1) | `GPL-3.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-3-Clause AND BSD-2-Clause AND Unlicense` | 1.0.0 |
+| [`@nostplay/ngp-core`](packages/ngp-core/README.md) | Beetle NGP (Neo Geo Pocket / Color) | [beetle-ngp-libretro](https://github.com/libretro/beetle-ngp-libretro) @ `a50d5ac` | `GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT` | 1.0.0 |
+| [`@nostplay/neo-core`](packages/neo-core/README.md) | Geolith (Neo Geo AES / MVS) | [geolith-libretro](https://github.com/libretro/geolith-libretro) @ `b165a0d` | `BSD-3-Clause AND MIT` | 1.0.0 |
 
-Planned cores follow the same layout and naming (`@nostplay/<platform>-core`), and will be
-added under `packages/` as separate packages in this workspace.
+New cores follow the same layout and naming (`@nostplay/<platform>-core`) and
+are added under `packages/` as separate workspace packages.
 
 ## Layout
 
 ```text
 packages/
-  nes-core/           FCEUX Libretro WASM runtime
+  nes-core/           FCEUX Libretro WASM runtime (NES)
+  mgba-core/          mGBA WASM runtime (GBA / GB / GBC)
+  nds-core/           melonDS WASM runtime (NDS)
+  ngp-core/           Beetle NGP WASM runtime (Neo Geo Pocket / Color)
+  neo-core/           Geolith WASM runtime (Neo Geo AES / MVS)
     src/              TypeScript runtime (no Cocos / WeChat / DOM / Node in core)
     native/           C++ WASM adapter
     wasm/             Packaged binary + SHA-256
@@ -38,22 +48,24 @@ pnpm test           # build + test every package
 Scope a command to one package:
 
 ```bash
-pnpm --filter @nostplay/nes-core run build
-pnpm --filter @nostplay/nes-core run test
-pnpm --filter @nostplay/nes-core run verify:package
+pnpm --filter @nostplay/mgba-core run build
+pnpm --filter @nostplay/mgba-core run test
+pnpm --filter @nostplay/mgba-core run verify:package
 ```
 
 ## Conventions for a new core
 
-1. Copy the shape of `packages/nes-core` — do not share runtime code between
+1. Copy the shape of an existing package — do not share runtime code between
    cores; each ships its own WASM adapter and its own license notices.
-2. Keep `name: @nostplay/<platform>-core`, `license` matching the upstream core, and full
-   `files` whitelist so the published tarball is reproducible.
+2. Keep `name: @nostplay/<platform>-core`, `license` matching the upstream core,
+   and a full `files` whitelist so the published tarball is reproducible.
 3. Keep the WASM binary pinned by hash (`wasm/<core>.sha256`), and keep
    `SOURCE.md` naming the exact upstream commit plus the Corresponding Source
    archive procedure.
-4. Add the package to the table above and, if it needs shared tooling, express it
-   with the `workspace:` protocol.
+4. Add the package to the table above and, if it needs shared tooling, express
+   it with the `workspace:` protocol.
+5. Keep every package's README in English (`README.md`) and Chinese
+   (`README.zh-CN.md`).
 
 ## Versioning and release
 
@@ -65,8 +77,18 @@ pnpm changeset version    # apply version bumps and changelogs
 pnpm release              # build workspace, then publish via changesets
 ```
 
-Every published core carries GPL obligations inherited from its upstream
-emulator. A distributor must ship the Corresponding Source archive alongside the
-npm artifact — see each package's `SOURCE.md`.
+Publish a single package:
+
+```bash
+pnpm run release:nes-core
+pnpm run release:mgba-core
+pnpm run release:nds-core
+pnpm run release:ngp-core
+pnpm run release:neo-core
+```
+
+Every published core carries license obligations inherited from its upstream
+emulator. A distributor must ship the Corresponding Source archive alongside
+the npm artifact — see each package's `SOURCE.md`.
 
 No ROMs, game data, or BIOS files are part of this repository.

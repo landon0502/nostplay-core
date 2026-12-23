@@ -17,17 +17,17 @@ const wasmBytes = await readFile(new URL('../wasm/mgba.wasm', import.meta.url));
 
 function makeGbaRom() {
   const rom = new Uint8Array(0xc0);
-  // ARM 无限循环：B .
+  // ARM infinite loop: B .
   rom.set([0xfe, 0xff, 0xff, 0xea], 0);
-  rom[0xb2] = 0x96; // 固定校验字节，mGBA 以此识别 GBA ROM
+  rom[0xb2] = 0x96; // Fixed checksum byte used by mGBA to identify a GBA ROM
   return rom;
 }
 
 function makeGbRom(gbc = false) {
   const rom = new Uint8Array(32_768);
   rom.set([0x00, 0x18, 0xfe], 0x100); // NOP; JR -2
-  rom.set([0xce, 0xed, 0x66, 0x66], 0x104); // Nintendo logo 前 4 字节
-  rom[0x143] = gbc ? 0x80 : 0x00; // CGB 兼容标志
+  rom.set([0xce, 0xed, 0x66, 0x66], 0x104); // First 4 bytes of the Nintendo logo
+  rom[0x143] = gbc ? 0x80 : 0x00; // CGB compatibility flag
   rom[0x147] = 0x03; // MBC1 + RAM + BATTERY
   rom[0x148] = 0x00; // 32KB ROM
   rom[0x149] = 0x02; // 8KB RAM
@@ -144,7 +144,7 @@ test('injects optional BIOS and rejects invalid BIOS', async () => {
   });
   try {
     await core.initialize();
-    // 未加载 ROM 前无法判断平台，BIOS 校验延迟到 loadRom。
+    // Platform cannot be known before a ROM is loaded; BIOS validation is deferred to loadRom.
     core.loadBios(new Uint8Array(0x4000));
     assert.throws(
       () => core.loadRom(makeGbaRom()),

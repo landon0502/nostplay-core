@@ -12,7 +12,31 @@ importers:
         specifier: ^2.27.9
         version: 2.31.1
 
+  packages/mgba-core:
+    devDependencies:
+      typescript:
+        specifier: ^5.1.6
+        version: 5.9.3
+
+  packages/nds-core:
+    devDependencies:
+      typescript:
+        specifier: ^5.1.6
+        version: 5.9.3
+
+  packages/neo-core:
+    devDependencies:
+      typescript:
+        specifier: ^5.1.6
+        version: 5.9.3
+
   packages/nes-core:
+    devDependencies:
+      typescript:
+        specifier: ^5.1.6
+        version: 5.9.3
+
+  packages/ngp-core:
     devDependencies:
       typescript:
         specifier: ^5.1.6

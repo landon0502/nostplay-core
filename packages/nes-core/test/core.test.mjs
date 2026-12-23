@@ -20,7 +20,7 @@ function makeMinimalNesRom() {
   return rom;
 }
 
-/** 复位后循环执行 `LDA $0010; STA $0011; JMP $8000`，用于观察金手指读替换。 */
+/** Loop `LDA $0010; STA $0011; JMP $8000` after reset to observe cheat read replacement. */
 function makeCheatProbeRom() {
   const prg = new Uint8Array(16_384).fill(0xea);
   prg.set([
@@ -102,19 +102,19 @@ test('applies read replacement, compare replacement and periodic RAM freeze', as
     core.loadRom(makeCheatProbeRom());
     assert.equal(core.supportsCheats(), true);
 
-    // 写入原始 RAM，确认探测 ROM 会把 $0010 复制到 $0011。
+    // Write raw RAM to confirm the probe ROM copies $0010 to $0011.
     assert.equal(core.writeRam(0x10, 0x22), true);
     core.runFrame(0);
     assert.equal(core.readRam(0x10), 0x22);
     assert.equal(core.readRam(0x11), 0x22);
 
-    // 无条件读替换只改变 CPU 读到值，不改写原始 RAM。
+    // Unconditional read replacement changes only what the CPU reads, not the raw RAM.
     core.applyCheats([{ address: 0x10, value: 0x77, compare: -1, mode: 1, enabled: true }]);
     core.runFrame(0);
     assert.equal(core.readRam(0x10), 0x22);
     assert.equal(core.readRam(0x11), 0x77);
 
-    // 条件读替换仅在原值等于 compare 时生效。
+    // Conditional read replacement only applies when the original value equals compare.
     core.applyCheats([{ address: 0x10, value: 0x77, compare: 0x33, mode: 1, enabled: true }]);
     core.runFrame(0);
     assert.equal(core.readRam(0x11), 0x22);
@@ -123,7 +123,7 @@ test('applies read replacement, compare replacement and periodic RAM freeze', as
     assert.equal(core.readRam(0x10), 0x33);
     assert.equal(core.readRam(0x11), 0x77);
 
-    // 零页周期写类型每帧覆盖 RAM。
+    // Zero-page periodic writes overwrite RAM every frame.
     core.applyCheats([{ address: 0x20, value: 0x5a, compare: -1, mode: 0, enabled: true }]);
     core.runFrame(0);
     assert.equal(core.readRam(0x20), 0x5a);
@@ -131,7 +131,7 @@ test('applies read replacement, compare replacement and periodic RAM freeze', as
     core.runFrame(0);
     assert.equal(core.readRam(0x20), 0x5a);
 
-    // 非法条目在校验阶段拒绝，保留原有原生列表。
+    // Invalid entries are rejected during validation, keeping the existing native list.
     assert.throws(
       () => core.applyCheats([
         { address: 0x20, value: 0x55, compare: -1, mode: 0, enabled: true },

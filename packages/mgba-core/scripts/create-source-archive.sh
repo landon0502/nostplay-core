@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 模块职责：生成与发布 WASM 对应的完整可获取源码归档。
+# Module responsibility: generate the complete Corresponding Source archive for the published WASM.
 PACKAGE="$(cd "$(dirname "$0")/.." && pwd)"
 COMMIT="$(tr -d '[:space:]' < "$PACKAGE/UPSTREAM_COMMIT.txt")"
 SRC="${MGBA_SOURCE_DIR:-}"

@@ -15,11 +15,24 @@
     "build": "pnpm -r run build",
     "test": "pnpm -r run test",
     "verify:package": "pnpm -r run verify:package",
-    "source:archive": "pnpm --filter @nostplay/nes-core run source:archive",
+    "source:archive": "pnpm -r run source:archive",
     "release": "pnpm -r run build && changeset publish",
-    "changeset": "changeset"
+    "changeset": "changeset",
+    "release:nes-core": "pnpm --filter @nostplay/nes-core run test && pnpm --filter @nostplay/nes-core run verify:package && pnpm --filter @nostplay/nes-core publish --access public --no-git-checks",
+    "release:mgba-core": "pnpm --filter @nostplay/mgba-core run test && pnpm --filter @nostplay/mgba-core run verify:package && pnpm --filter @nostplay/mgba-core publish --access public --no-git-checks",
+    "release:nds-core": "pnpm --filter @nostplay/nds-core run test && pnpm --filter @nostplay/nds-core run verify:package && pnpm --filter @nostplay/nds-core publish --access public --no-git-checks",
+    "release:ngp-core": "pnpm --filter @nostplay/ngp-core run test && pnpm --filter @nostplay/ngp-core run verify:package && pnpm --filter @nostplay/ngp-core publish --access public --no-git-checks",
+    "release:neo-core": "pnpm --filter @nostplay/neo-core run test && pnpm --filter @nostplay/neo-core run verify:package && pnpm --filter @nostplay/neo-core publish --access public --no-git-checks"
   },
   "devDependencies": {
     "@changesets/cli": "^2.27.9"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/landon0502/nostplay-core.git"
+  },
+  "homepage": "https://github.com/landon0502/nostplay-core#readme",
+  "bugs": {
+    "url": "https://github.com/landon0502/nostplay-core/issues"
   }
 }
