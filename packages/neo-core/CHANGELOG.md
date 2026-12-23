@@ -10,6 +10,9 @@
   44100 Hz stereo S16 PCM, two-player 10-button input, AES/MVS and region
   selection, savestates and 75,776-byte battery saves (NVRAM, MemoryCard,
   CartRAM).
+- Bundles a standalone lithogen WASM converter with `NeoZipConverter`,
+  `instantiateLithogenWasm`, `NeoZipConversionError` and optional
+  `NeoCore.loadRom` ZIP conversion for MAME Neo Geo ROM sets.
 - Builds as a standalone, single-threaded, software-rendered WASM without
   filesystem or JS longjmp dependencies; includes a staged Musashi
   bus-error-trap patch for Emscripten.

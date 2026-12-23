@@ -9,6 +9,21 @@
 - Copyright: Rupert Carmichael and contributors
 - Included text: `LICENSE`
 
+## lithogen
+
+- Project: lithogen (MAME Neo Geo ZIP to TerraOnion `.neo` converter)
+- Source: <https://github.com/carmiker/lithogen>
+- Commit: `ef0f9bd94e31689def44b49e0f8351e0206b622d`
+- License: BSD 3-Clause (`BSD-3-Clause`)
+- Copyright: Rupert Carmichael; decryption algorithms, tables, and ROM layout
+  data are derived from MAME (BSD-3-Clause), copyright-holders S. Smith,
+  David Haywood, Fabio Priuli, and the MAME development team
+- Included text: `third_party/lithogen/LICENSE`
+- Bundled component: miniz (MIT; see `licenses/miniz-MIT.txt`)
+- Local wrapper and build-time patch: `third_party/lithogen/neo_convert_wasm.c`,
+  `third_party/lithogen/zipio-memory.patch`
+- Packaged artifact: `wasm/lithogen.wasm`
+
 ## Musashi 68000
 
 - Source: `src/m68k/` in the pinned Geolith tree

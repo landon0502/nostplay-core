@@ -1,0 +1,478 @@
+// Minimal WASM host ABI for Snes9x (Super Nintendo Entertainment System).
+// Reuses the upstream libretro core glue via callbacks; no DOM, filesystem,
+// threads, or external BIOS are required. Video is converted to RGBA8888.
+
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include <libretro.h>
+
+#include "snes9x.h"
+#include "memmap.h"
+#include "apu/apu.h"
+#include "cheats.h"
+
+extern "C" {
+void retro_set_environment(retro_environment_t cb);
+void retro_set_video_refresh(retro_video_refresh_t cb);
+void retro_set_audio_sample(retro_audio_sample_t cb);
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb);
+void retro_set_input_poll(retro_input_poll_t cb);
+void retro_set_input_state(retro_input_state_t cb);
+void retro_init(void);
+void retro_deinit(void);
+void retro_reset(void);
+bool retro_load_game(const struct retro_game_info* info);
+void retro_unload_game(void);
+void retro_run(void);
+unsigned retro_get_region(void);
+void retro_get_system_av_info(struct retro_system_av_info* info);
+size_t retro_serialize_size(void);
+bool retro_serialize(void* data, size_t size);
+bool retro_unserialize(const void* data, size_t size);
+void* retro_get_memory_data(unsigned type);
+size_t retro_get_memory_size(unsigned type);
+void retro_cheat_reset(void);
+void retro_cheat_set(unsigned index, bool enabled, const char* codeline);
+}
+
+extern "C" {
+
+enum SnesWasmStatus {
+  SNES_WASM_OK = 0,
+  SNES_WASM_ERR_NOT_INITIALIZED = 1,
+  SNES_WASM_ERR_INVALID_ROM = 2,
+  SNES_WASM_ERR_ROM_LOAD_FAILED = 3,
+  SNES_WASM_ERR_FRAME_FAILED = 4,
+  SNES_WASM_ERR_STATE_UNAVAILABLE = 5,
+  SNES_WASM_ERR_STATE_RESTORE_FAILED = 6,
+  SNES_WASM_ERR_BATTERY_RESTORE_FAILED = 7,
+  SNES_WASM_ERR_RESET_FAILED = 8,
+  SNES_WASM_ERR_INVALID_ARGUMENT = 9,
+  SNES_WASM_ERR_NOT_LOADED = 11,
+  SNES_WASM_ERR_CHEAT_UNAVAILABLE = 12,
+  SNES_WASM_ERR_CHEAT_APPLY_FAILED = 13,
+};
+
+enum SnesWasmRegion {
+  SNES_WASM_REGION_UNKNOWN = 0,
+  SNES_WASM_REGION_NTSC = 1,
+  SNES_WASM_REGION_PAL = 2,
+};
+
+}  // extern "C"
+
+namespace {
+
+// Snes9x 4x Mode 7 hires buffer; cropped default output is 256x224.
+constexpr unsigned kMaxWidth = 1024;
+constexpr unsigned kMaxHeight = 478;
+constexpr size_t kFrameBytes = static_cast<size_t>(kMaxWidth) * kMaxHeight * 4;
+constexpr size_t kMaxRomBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaxStateBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaxBatteryBytes = 256u * 1024u;
+constexpr size_t kMaxRtcBytes = 64;
+constexpr uint32_t kAudioChannels = 2;
+constexpr uint32_t kCheatAbiVersion = 1;
+constexpr size_t kMaxCheatEntries = 256;
+
+struct SnesWasmState {
+  bool initialized = false;
+  bool coreReady = false;
+  bool loaded = false;
+  uint32_t buttons[2] = {0, 0};
+  unsigned width = 256;
+  unsigned height = 224;
+  std::vector<uint8_t> frame;
+  std::vector<int16_t> audio;
+  std::vector<uint8_t> state;
+  std::vector<uint8_t> battery;
+  std::vector<uint8_t> rtc;
+};
+
+SnesWasmState gState;
+
+retro_log_printf_t gLogCallback = nullptr;
+unsigned gFrameWidth = 256;
+unsigned gFrameHeight = 224;
+
+void noopLog(enum retro_log_level level, const char* fmt, ...) {
+  (void)level;
+  (void)fmt;
+}
+
+bool envCallback(unsigned cmd, void* data) {
+  switch (cmd) {
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
+      if (!data) return false;
+      return *static_cast<enum retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_RGB565;
+    }
+    case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
+      if (!data) return false;
+      static_cast<struct retro_log_callback*>(data)->log = noopLog;
+      return true;
+    }
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
+      if (data) *static_cast<bool*>(data) = false;
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+void videoCallback(const void* data, unsigned width, unsigned height, size_t pitch) {
+  if (!data || width == 0 || height == 0) return;
+  if (width > kMaxWidth || height > kMaxHeight) return;
+  if (pitch < static_cast<size_t>(width) * sizeof(uint16_t)) return;
+  for (unsigned y = 0; y < height; ++y) {
+    const uint8_t* source = static_cast<const uint8_t*>(data) + static_cast<size_t>(y) * pitch;
+    const uint16_t* row = reinterpret_cast<const uint16_t*>(source);
+    uint8_t* target = gState.frame.data() + static_cast<size_t>(y) * width * 4;
+    for (unsigned x = 0; x < width; ++x) {
+      const uint16_t color = row[x];
+      const uint8_t r = static_cast<uint8_t>((color >> 11) & 0x1f);
+      const uint8_t g = static_cast<uint8_t>((color >> 5) & 0x3f);
+      const uint8_t b = static_cast<uint8_t>(color & 0x1f);
+      target[x * 4 + 0] = static_cast<uint8_t>((r << 3) | (r >> 2));
+      target[x * 4 + 1] = static_cast<uint8_t>((g << 2) | (g >> 4));
+      target[x * 4 + 2] = static_cast<uint8_t>((b << 3) | (b >> 2));
+      target[x * 4 + 3] = 0xff;
+    }
+  }
+  gState.width = width;
+  gState.height = height;
+  gFrameWidth = width;
+  gFrameHeight = height;
+}
+
+size_t audioBatchCallback(const int16_t* data, size_t frames) {
+  if (!data || frames == 0) return frames;
+  const size_t base = gState.audio.size();
+  gState.audio.resize(base + frames * kAudioChannels);
+  memcpy(gState.audio.data() + base, data, frames * kAudioChannels * sizeof(int16_t));
+  return frames;
+}
+
+void inputPollCallback() {}
+
+int16_t inputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id) {
+  if (port > 1 || device != RETRO_DEVICE_JOYPAD || index != 0) return 0;
+  const uint32_t mask = gState.buttons[port];
+  switch (id) {
+    case RETRO_DEVICE_ID_JOYPAD_A: return (mask & (1u << 0)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_B: return (mask & (1u << 1)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_SELECT: return (mask & (1u << 2)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_START: return (mask & (1u << 3)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_UP: return (mask & (1u << 4)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_DOWN: return (mask & (1u << 5)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_LEFT: return (mask & (1u << 6)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_RIGHT: return (mask & (1u << 7)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_L: return (mask & (1u << 8)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_R: return (mask & (1u << 9)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_X: return (mask & (1u << 10)) ? 1 : 0;
+    case RETRO_DEVICE_ID_JOYPAD_Y: return (mask & (1u << 11)) ? 1 : 0;
+    default: return 0;
+  }
+}
+
+void registerCallbacks() {
+  retro_set_environment(envCallback);
+  retro_set_video_refresh(videoCallback);
+  retro_set_audio_sample_batch(audioBatchCallback);
+  retro_set_audio_sample(nullptr);
+  retro_set_input_poll(inputPollCallback);
+  retro_set_input_state(inputStateCallback);
+}
+
+void unloadGame() {
+  if (gState.coreReady) {
+    retro_unload_game();
+    retro_deinit();
+    gState.coreReady = false;
+  }
+  gState.loaded = false;
+  gState.buttons[0] = 0;
+  gState.buttons[1] = 0;
+  gState.width = 256;
+  gState.height = 224;
+  gFrameWidth = 256;
+  gFrameHeight = 224;
+  gState.audio.clear();
+  gState.state.clear();
+  gState.battery.clear();
+  gState.rtc.clear();
+}
+
+uint32_t regionCode() {
+  return retro_get_region() == RETRO_REGION_PAL ? SNES_WASM_REGION_PAL : SNES_WASM_REGION_NTSC;
+}
+
+struct CheatSpec {
+  std::string code;
+  bool enabled;
+};
+
+bool parseCheatEntries(const uint8_t* data, size_t length, std::vector<CheatSpec>* out) {
+  size_t offset = 0;
+  while (offset < length) {
+    if (length - offset < 3) return false;
+    const uint8_t enabled = data[offset];
+    if (enabled > 1) return false;
+    const uint16_t lineLength = static_cast<uint16_t>(data[offset + 1]) |
+        (static_cast<uint16_t>(data[offset + 2]) << 8);
+    offset += 3;
+    if (lineLength == 0 || lineLength > length - offset) return false;
+    std::string code(reinterpret_cast<const char*>(data + offset), lineLength);
+    if (code.find('\0') != std::string::npos) return false;
+    if (S9xCheatValidate(code).empty()) return false;
+    out->push_back({code, enabled != 0});
+    offset += lineLength;
+  }
+  return !out->empty();
+}
+
+}  // namespace
+
+extern "C" {
+
+void snes_wasm_init(void) {
+  unloadGame();
+  gState.frame.assign(kFrameBytes, 0);
+  gLogCallback = noopLog;
+  registerCallbacks();
+  retro_init();
+  gState.coreReady = true;
+  gState.initialized = true;
+}
+
+void snes_wasm_dispose(void) {
+  unloadGame();
+  gState.frame.clear();
+  gState.initialized = false;
+}
+
+int snes_wasm_load_rom(const uint8_t* data, size_t length) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!data || length == 0 || length > kMaxRomBytes) return SNES_WASM_ERR_INVALID_ROM;
+
+  unloadGame();
+  registerCallbacks();
+  retro_init();
+  gState.coreReady = true;
+
+  struct retro_game_info info;
+  memset(&info, 0, sizeof(info));
+  info.path = "";
+  info.data = data;
+  info.size = length;
+  info.meta = "";
+  if (!retro_load_game(&info)) {
+    retro_deinit();
+    gState.coreReady = false;
+    return SNES_WASM_ERR_ROM_LOAD_FAILED;
+  }
+
+  gState.loaded = true;
+  gState.buttons[0] = 0;
+  gState.buttons[1] = 0;
+  gState.width = 256;
+  gState.height = 224;
+  gFrameWidth = 256;
+  gFrameHeight = 224;
+  memset(gState.frame.data(), 0, gState.frame.size());
+  gState.audio.clear();
+  return SNES_WASM_OK;
+}
+
+int snes_wasm_reset(void) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  retro_reset();
+  gState.audio.clear();
+  return SNES_WASM_OK;
+}
+
+void snes_wasm_set_player_buttons(unsigned port, uint32_t mask) {
+  if (!gState.initialized || port > 1) return;
+  gState.buttons[port] = mask & 0xfff;
+}
+
+int snes_wasm_run_frame(void) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  gState.audio.clear();
+  retro_run();
+  return SNES_WASM_OK;
+}
+
+uint32_t snes_wasm_framebuffer_ptr(void) {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.frame.data()));
+}
+
+uint32_t snes_wasm_framebuffer_len(void) {
+  return static_cast<uint32_t>(gState.width * gState.height * 4);
+}
+
+uint32_t snes_wasm_framebuffer_width(void) { return gState.width; }
+uint32_t snes_wasm_framebuffer_height(void) { return gState.height; }
+
+uint32_t snes_wasm_audio_ptr(void) {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.audio.data()));
+}
+
+uint32_t snes_wasm_audio_len(void) {
+  return static_cast<uint32_t>(gState.audio.size());
+}
+
+uint32_t snes_wasm_audio_sample_rate(void) {
+  if (!gState.initialized) return 0;
+  return static_cast<uint32_t>(S9xGetAudioSampleRate());
+}
+
+uint32_t snes_wasm_audio_channels(void) { return kAudioChannels; }
+
+int snes_wasm_region(void) {
+  if (!gState.initialized) return SNES_WASM_REGION_UNKNOWN;
+  return static_cast<int>(regionCode());
+}
+
+uint32_t snes_wasm_frame_rate_micro(void) {
+  if (!gState.initialized) return 0;
+  const double fps = retro_get_region() == RETRO_REGION_PAL
+      ? 21281370.0 / 425568.0
+      : 21477272.0 / 357366.0;
+  return static_cast<uint32_t>(std::llround(fps * 1000000.0));
+}
+
+int snes_wasm_capture_state(void) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  gState.state.clear();
+  const size_t size = retro_serialize_size();
+  if (size == 0 || size > kMaxStateBytes) return SNES_WASM_ERR_STATE_UNAVAILABLE;
+  gState.state.resize(size);
+  if (!retro_serialize(gState.state.data(), size)) {
+    gState.state.clear();
+    return SNES_WASM_ERR_STATE_UNAVAILABLE;
+  }
+  return SNES_WASM_OK;
+}
+
+uint32_t snes_wasm_state_ptr(void) {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.state.data()));
+}
+
+uint32_t snes_wasm_state_len(void) {
+  return static_cast<uint32_t>(gState.state.size());
+}
+
+int snes_wasm_restore_state(const uint8_t* data, size_t length) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  if (!data || length == 0 || length > kMaxStateBytes) {
+    return SNES_WASM_ERR_STATE_RESTORE_FAILED;
+  }
+  if (!retro_unserialize(data, length)) return SNES_WASM_ERR_STATE_RESTORE_FAILED;
+  gState.audio.clear();
+  return SNES_WASM_OK;
+}
+
+uint32_t snes_wasm_battery_ptr(void) {
+  gState.battery.clear();
+  if (!gState.loaded) return 0;
+  const size_t size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+  const void* data = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+  if (!data || size == 0 || size > kMaxBatteryBytes) return 0;
+  const uint8_t* bytes = static_cast<const uint8_t*>(data);
+  gState.battery.assign(bytes, bytes + size);
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.battery.data()));
+}
+
+uint32_t snes_wasm_battery_len(void) {
+  return static_cast<uint32_t>(gState.battery.size());
+}
+
+int snes_wasm_load_battery(const uint8_t* data, size_t length) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  if (!data || length == 0) return SNES_WASM_ERR_BATTERY_RESTORE_FAILED;
+  const size_t expected = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+  void* target = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+  if (!target || expected == 0 || length != expected) {
+    return SNES_WASM_ERR_BATTERY_RESTORE_FAILED;
+  }
+  memcpy(target, data, length);
+  gState.battery.assign(data, data + length);
+  return SNES_WASM_OK;
+}
+
+uint32_t snes_wasm_rtc_ptr(void) {
+  gState.rtc.clear();
+  if (!gState.loaded) return 0;
+  const size_t size = retro_get_memory_size(RETRO_MEMORY_RTC);
+  const void* data = retro_get_memory_data(RETRO_MEMORY_RTC);
+  if (!data || size == 0 || size > kMaxRtcBytes) return 0;
+  const uint8_t* bytes = static_cast<const uint8_t*>(data);
+  gState.rtc.assign(bytes, bytes + size);
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.rtc.data()));
+}
+
+uint32_t snes_wasm_rtc_len(void) {
+  return static_cast<uint32_t>(gState.rtc.size());
+}
+
+int snes_wasm_load_rtc(const uint8_t* data, size_t length) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  if (!data || length == 0) return SNES_WASM_ERR_BATTERY_RESTORE_FAILED;
+  const size_t expected = retro_get_memory_size(RETRO_MEMORY_RTC);
+  void* target = retro_get_memory_data(RETRO_MEMORY_RTC);
+  if (!target || expected == 0 || length != expected) {
+    return SNES_WASM_ERR_BATTERY_RESTORE_FAILED;
+  }
+  memcpy(target, data, length);
+  gState.rtc.assign(data, data + length);
+  return SNES_WASM_OK;
+}
+
+uint32_t snes_wasm_cheat_abi_version(void) {
+  return kCheatAbiVersion;
+}
+
+int snes_wasm_cheats_apply(const uint8_t* data, size_t length) {
+  if (!gState.initialized) return SNES_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.loaded) return SNES_WASM_ERR_NOT_LOADED;
+  if (!data || length == 0) return SNES_WASM_ERR_CHEAT_APPLY_FAILED;
+  std::vector<CheatSpec> entries;
+  if (!parseCheatEntries(data, length, &entries)) return SNES_WASM_ERR_CHEAT_APPLY_FAILED;
+  S9xDeleteCheats();
+  for (const CheatSpec& entry : entries) {
+    const int index = S9xAddCheatGroup("nostplay", entry.code);
+    if (index < 0) {
+      S9xDeleteCheats();
+      return SNES_WASM_ERR_CHEAT_APPLY_FAILED;
+    }
+    if (entry.enabled) {
+      S9xEnableCheatGroup(static_cast<uint32_t>(index));
+    } else {
+      S9xDisableCheatGroup(static_cast<uint32_t>(index));
+    }
+  }
+  S9xCheatsEnable();
+  return SNES_WASM_OK;
+}
+
+void snes_wasm_cheats_clear(void) {
+  if (!gState.initialized || !gState.loaded) return;
+  S9xDeleteCheats();
+}
+
+}  // extern "C"

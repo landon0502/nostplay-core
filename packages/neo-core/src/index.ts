@@ -5,6 +5,10 @@
  * Only one thread may drive `runFrame` after instantiation.
  */
 
+import { isZipArchive, NeoZipConverter } from './zip-converter.js';
+
+export * from './zip-converter.js';
+
 /** Project input bit order: low 8 bits match other packages; C/D extend bits 8/9. */
 export const NEO_INPUT = {
   A: 1 << 0,
@@ -77,6 +81,16 @@ export interface NeoCoreOptions {
   region?: NeoRegion;
   /** Optional stage callback for diagnostics only; must not change core state. */
   onStage?: (stage: NeoStage) => void;
+  /** Optional ZIP converter; enables `loadRom` to accept MAME `.zip` archives. */
+  zipConverter?: NeoZipConverter;
+}
+
+export interface NeoRomLoadOptions {
+  /**
+   * MAME set names to try in order when `rom` is a `.zip` archive.
+   * Unknown names are skipped; only `UNKNOWN_ROMSET` advances to the next one.
+   */
+  setNames?: readonly string[];
 }
 
 export interface NeoFrameResult {
@@ -103,7 +117,9 @@ export type NeoCoreErrorCode =
   | 'STATE_RESTORE_FAILED'
   | 'BATTERY_RESTORE_FAILED'
   | 'RESET_FAILED'
-  | 'NOT_LOADED';
+  | 'NOT_LOADED'
+  | 'ZIP_CONVERTER_REQUIRED'
+  | 'ZIP_CONVERSION_FAILED';
 
 export class NeoCoreError extends Error {
   readonly code: NeoCoreErrorCode;
@@ -219,26 +235,53 @@ export class NeoCore {
   /**
    * Load a `.neo` ROM and BIOS zip.
    * AES requires `aes.zip`, MVS requires `neogeo.zip`; both are host-supplied files.
+   * When `rom` starts with a ZIP signature, a `zipConverter` must be configured
+   * in `NeoCoreOptions` and `options.setNames` must list candidate MAME set names.
    */
-  loadRom(rom: Uint8Array, biosZip: Uint8Array): void {
-    if (rom.byteLength < 4096) {
+  loadRom(rom: Uint8Array, biosZip: Uint8Array, options: NeoRomLoadOptions = {}): void {
+    if (!isZipArchive(rom) && rom.byteLength < 4096) {
       throw new NeoCoreError('INVALID_ROM', 'Neo Geo .neo ROM is empty or too small');
     }
     if (biosZip.byteLength === 0) {
       throw new NeoCoreError('BIOS_LOAD_FAILED', 'Neo Geo BIOS zip is empty');
+    }
+    let romBytes = rom;
+    if (isZipArchive(rom)) {
+      if (!options.setNames || options.setNames.length === 0) {
+        throw new NeoCoreError(
+          'INVALID_ARGUMENT',
+          'Neo Geo ZIP ROM requires at least one MAME set name in options.setNames',
+        );
+      }
+      const zipConverter = this.options.zipConverter;
+      if (!zipConverter) {
+        throw new NeoCoreError(
+          'ZIP_CONVERTER_REQUIRED',
+          'Neo Geo ZIP ROM requires a NeoZipConverter in NeoCoreOptions',
+        );
+      }
+      try {
+        romBytes = zipConverter.convertFirst(rom, options.setNames);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new NeoCoreError('ZIP_CONVERSION_FAILED', `Neo Geo ZIP conversion failed: ${message}`);
+      }
+    }
+    if (romBytes.byteLength < 4096) {
+      throw new NeoCoreError('INVALID_ROM', 'Neo Geo .neo ROM is empty or too small');
     }
     const wasm = this.requireWasm();
     this.loaded = false;
     this.resetRuntimeState('unknown');
     this.options.onStage?.('rom-loading');
 
-    const romPointer = wasm.malloc(rom.byteLength);
+    const romPointer = wasm.malloc(romBytes.byteLength);
     if (!romPointer) {
       throw new NeoCoreError('ROM_LOAD_FAILED', 'Neo Geo ROM memory allocation failed');
     }
     let biosPointer = 0;
     try {
-      new Uint8Array(wasm.memory.buffer, romPointer, rom.byteLength).set(rom);
+      new Uint8Array(wasm.memory.buffer, romPointer, romBytes.byteLength).set(romBytes);
       biosPointer = wasm.malloc(biosZip.byteLength);
       if (!biosPointer) {
         throw new NeoCoreError('BIOS_LOAD_FAILED', 'Neo Geo BIOS memory allocation failed');
@@ -246,7 +289,7 @@ export class NeoCore {
       new Uint8Array(wasm.memory.buffer, biosPointer, biosZip.byteLength).set(biosZip);
       const status = wasm.neo_wasm_load_rom(
         romPointer,
-        rom.byteLength,
+        romBytes.byteLength,
         biosPointer,
         biosZip.byteLength,
       );

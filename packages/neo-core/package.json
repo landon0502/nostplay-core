@@ -1,6 +1,6 @@
 {
   "name": "@nostplay/neo-core",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Host-agnostic Geolith WebAssembly runtime for Neo Geo AES/MVS emulation.",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,7 +12,13 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./zip-converter": {
+      "types": "./dist/zip-converter.d.ts",
+      "import": "./dist/zip-converter.js",
+      "default": "./dist/zip-converter.js"
+    },
     "./wasm/neo.wasm": "./wasm/neo.wasm",
+    "./wasm/lithogen.wasm": "./wasm/lithogen.wasm",
     "./package.json": "./package.json"
   },
   "files": [
@@ -31,7 +37,8 @@
     "UPSTREAM_COMMIT.txt",
     "LICENSE",
     "licenses",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "third_party"
   ],
   "sideEffects": false,
   "engines": {

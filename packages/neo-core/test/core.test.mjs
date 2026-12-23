@@ -235,3 +235,27 @@ test('supports host-provided WXWebAssembly-style instantiate factory', async () 
     core.dispose();
   }
 });
+
+test('converts a ZIP ROM through the configured converter before loading', async () => {
+  const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
+  const calls = [];
+  const core = new NeoCore({
+    instantiate: (imports) => instantiateNeoWasm(wasmBytes, imports),
+    zipConverter: {
+      convertFirst(bytes, names) {
+        calls.push({ bytes, names });
+        return makeNeoRom();
+      },
+    },
+  });
+  try {
+    await core.initialize();
+    core.loadRom(zipBytes, makeBios(), { setNames: ['mslug', '3countb'] });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].bytes, zipBytes);
+    assert.deepEqual(calls[0].names, ['mslug', '3countb']);
+    assert.equal(core.runFrame(0).audioSampleRate, 44_100);
+  } finally {
+    core.dispose();
+  }
+});
