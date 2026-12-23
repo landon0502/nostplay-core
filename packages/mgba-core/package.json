@@ -1,0 +1,69 @@
+{
+  "name": "@nostplay/mgba-core",
+  "version": "1.0.0",
+  "description": "Host-agnostic mGBA Libretro-compatible WebAssembly runtime for GBA, GB and GBC emulation.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./wasm/mgba.wasm": "./wasm/mgba.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "native",
+    "scripts",
+    "test",
+    "wasm",
+    "README.md",
+    "CHANGELOG.md",
+    "NOTICE.md",
+    "SOURCE.md",
+    "THIRD_PARTY_NOTICES.md",
+    "tsconfig.json",
+    "UPSTREAM_COMMIT.txt",
+    "LICENSE",
+    "licenses"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "clean": "node ./scripts/clean.mjs",
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm run build && node --test test/*.test.mjs",
+    "source:archive": "bash ./scripts/create-source-archive.sh",
+    "verify:package": "node ./scripts/verify-package.mjs",
+    "prepack": "pnpm run clean && pnpm run test",
+    "prepublishOnly": "pnpm run verify:package"
+  },
+  "keywords": [
+    "gba",
+    "gb",
+    "gbc",
+    "mgba",
+    "libretro",
+    "webassembly",
+    "wasm",
+    "emulator",
+    "rom-core",
+    "typescript",
+    "browser"
+  ],
+  "author": "NostPlay contributors",
+  "license": "MPL-2.0 AND LGPL-2.1-or-later AND BSD-3-Clause",
+  "devDependencies": {
+    "typescript": "^5.1.6"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
