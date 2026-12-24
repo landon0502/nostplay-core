@@ -1,0 +1,155 @@
+--- a/src/burner/zipfn.cpp
++++ b/src/burner/zipfn.cpp
+@@ -17,6 +17,114 @@
+ 
+ #ifdef INCLUDE_7Z_SUPPORT
+ static _7z_file* _7ZipFile = NULL;
++#endif
++
++#ifdef __EMSCRIPTEN__
++extern "C" int fbneo_wasm_archive_lookup(const char* name, const unsigned char** data, unsigned int* length);
++
++namespace {
++
++struct WasmMemoryArchive {
++	const unsigned char* data;
++	unsigned int size;
++};
++
++struct WasmMemoryFile {
++	const unsigned char* data;
++	unsigned int size;
++	unsigned int pos;
++};
++
++voidpf ZCALLBACK wasmMemoryOpen(voidpf opaque, const void* filename, int mode)
++{
++	(void)filename;
++	(void)mode;
++	const WasmMemoryArchive* archive = (const WasmMemoryArchive*)opaque;
++	if (!archive || !archive->data) return NULL;
++	WasmMemoryFile* file = (WasmMemoryFile*)malloc(sizeof(WasmMemoryFile));
++	if (!file) return NULL;
++	file->data = archive->data;
++	file->size = archive->size;
++	file->pos = 0;
++	return file;
++}
++
++uLong ZCALLBACK wasmMemoryRead(voidpf opaque, voidpf stream, void* buf, uLong size)
++{
++	(void)opaque;
++	WasmMemoryFile* file = (WasmMemoryFile*)stream;
++	if (!file || !buf || file->pos >= file->size) return 0;
++	uLong remaining = file->size - file->pos;
++	uLong count = size < remaining ? size : remaining;
++	memcpy(buf, file->data + file->pos, count);
++	file->pos += (unsigned int)count;
++	return count;
++}
++
++uLong ZCALLBACK wasmMemoryWrite(voidpf opaque, voidpf stream, const void* buf, uLong size)
++{
++	(void)opaque;
++	(void)stream;
++	(void)buf;
++	(void)size;
++	return 0;
++}
++
++ZPOS64_T ZCALLBACK wasmMemoryTell(voidpf opaque, voidpf stream)
++{
++	(void)opaque;
++	WasmMemoryFile* file = (WasmMemoryFile*)stream;
++	return file ? (ZPOS64_T)file->pos : 0;
++}
++
++long ZCALLBACK wasmMemorySeek(voidpf opaque, voidpf stream, ZPOS64_T offset, int origin)
++{
++	(void)opaque;
++	WasmMemoryFile* file = (WasmMemoryFile*)stream;
++	if (!file) return -1;
++	long long base = 0;
++	if (origin == ZLIB_FILEFUNC_SEEK_SET) base = 0;
++	else if (origin == ZLIB_FILEFUNC_SEEK_CUR) base = (long long)file->pos;
++	else if (origin == ZLIB_FILEFUNC_SEEK_END) base = (long long)file->size;
++	else return -1;
++	long long target = base + (long long)offset;
++	if (target < 0 || (unsigned long long)target > (unsigned long long)file->size) return -1;
++	file->pos = (unsigned int)target;
++	return 0;
++}
++
++int ZCALLBACK wasmMemoryClose(voidpf opaque, voidpf stream)
++{
++	(void)opaque;
++	free(stream);
++	return 0;
++}
++
++int ZCALLBACK wasmMemoryError(voidpf opaque, voidpf stream)
++{
++	(void)opaque;
++	(void)stream;
++	return 0;
++}
++
++unzFile unzOpenMemory(const unsigned char* data, unsigned int length)
++{
++	WasmMemoryArchive archive;
++	archive.data = data;
++	archive.size = length;
++	zlib_filefunc64_def funcs;
++	funcs.zopen64_file = wasmMemoryOpen;
++	funcs.zread_file    = wasmMemoryRead;
++	funcs.zwrite_file   = wasmMemoryWrite;
++	funcs.ztell64_file  = wasmMemoryTell;
++	funcs.zseek64_file  = wasmMemorySeek;
++	funcs.zclose_file   = wasmMemoryClose;
++	funcs.zerror_file   = wasmMemoryError;
++	funcs.opaque        = &archive;
++	return unzOpen2_64(data, &funcs);
++}
++
++}  // namespace
+ #endif
+ 
+ INT32 ZipOpen(char* szZip)
+@@ -25,6 +133,26 @@
+ 
+ 	if (szZip == NULL) return 1;
+ 
++#ifdef __EMSCRIPTEN__
++	{
++		const unsigned char* memoryData = NULL;
++		unsigned int memoryLength = 0;
++		if (fbneo_wasm_archive_lookup(szZip, &memoryData, &memoryLength) && memoryData && memoryLength > 0) {
++			Zip = unzOpenMemory(memoryData, memoryLength);
++			if (Zip != NULL) {
++				nFileType = ZIPFN_FILETYPE_ZIP;
++				if (unzGoToFirstFile(Zip) != UNZ_OK) {
++					unzClose(Zip);
++					Zip = NULL;
++					return 1;
++				}
++				nCurrFile = 0;
++				return 0;
++			}
++		}
++	}
++#endif
++
+ 	char szFileName[MAX_PATH];
+ 
+ 	sprintf(szFileName, "%s.zip", szZip);
+--- a/src/cpu/m68k/m68kcpu.h
++++ b/src/cpu/m68k/m68kcpu.h
+@@ -550,7 +550,7 @@
+ 
+ 
+ /* Address error */
+-#if M68K_EMULATE_ADDRESS_ERROR
++#if M68K_EMULATE_ADDRESS_ERROR && !defined(__EMSCRIPTEN__)
+ 	#include <setjmp.h>
+ 	extern jmp_buf m68ki_aerr_trap;
+ 

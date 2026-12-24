@@ -3,11 +3,13 @@
 ---
 
 Add `@nostplay/neo-core`: a Neo Geo AES/MVS WebAssembly runtime built from
-pinned Geolith (BSD-3-Clause), with browser and WeChat mini-game host
-injection. Loads `.neo` ROMs and BIOS zips in memory, with 304x224 RGBA8888
-output, 44100 Hz stereo PCM, two-player 10-button input, AES/MVS and region
-configuration, savestates and NVRAM/MemoryCard/CartRAM battery saves; includes
-a Musashi Emscripten build patch, plus a bundled standalone lithogen WASM
-(BSD-3-Clause) and `NeoZipConverter`/`instantiateLithogenWasm` APIs for
-in-memory MAME `.zip` to `.neo` conversion (also usable through optional
-`NeoCore.loadRom` ZIP support), source archive and package verification scripts.
+pinned FinalBurn Neo (FBNeo, non-commercial license with MAME terms), with
+browser and WeChat mini-game host injection. Loads MAME/FBNeo Neo Geo ROM set
+ZIP archives directly (`loadRom(romZip, biosZip, { setName })`) together with
+the user-supplied `neogeo.zip` BIOS; no ZIP-to-`.neo` converter is bundled.
+Provides 304x224 RGBA8888 output, stereo S16 PCM, two-player 10-button input,
+AES/MVS and region BIOS profiles, FBNeo savestates, and a 196,608-byte battery
+save blob (64 KiB NVRAM + 128 KiB MemoryCard), plus Emscripten memory-archive
+and Musashi patches, package verification and corresponding-source archive
+tooling. Note: FBNeo's license is non-commercial and requires modified source
+to be made public; see `LICENSE`, `NOTICE.md` and `SOURCE.md`.

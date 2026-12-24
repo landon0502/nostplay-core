@@ -14,7 +14,7 @@
 | [`@nostplay/mgba-core`](packages/mgba-core/README.md) | mGBA (GBA / GB / GBC) | [mGBA](https://github.com/mgba-emu/mgba) @ `26b7884` (0.10.5) | `MPL-2.0 AND LGPL-2.1-or-later AND BSD-3-Clause` | 1.0.0 |
 | [`@nostplay/nds-core`](packages/nds-core/README.md) | melonDS (NDS) | [melonDS](https://github.com/melonDS-emu/melonDS) @ `b86390e` (1.1) | `GPL-3.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-3-Clause AND BSD-2-Clause AND Unlicense` | 1.0.0 |
 | [`@nostplay/ngp-core`](packages/ngp-core/README.md) | Beetle NGP (Neo Geo Pocket / Color) | [beetle-ngp-libretro](https://github.com/libretro/beetle-ngp-libretro) @ `a50d5ac` | `GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT` | 1.0.0 |
-| [`@nostplay/neo-core`](packages/neo-core/README.md) | Geolith (Neo Geo AES / MVS) + lithogen (ZIP→.neo) | [geolith-libretro](https://github.com/libretro/geolith-libretro) @ `b165a0d` | `BSD-3-Clause AND MIT` | 1.0.0 |
+| [`@nostplay/neo-core`](packages/neo-core/README.md) | FinalBurn Neo (Neo Geo AES / MVS) | [fbneo](https://github.com/libretro/fbneo) @ `88e7f4a` | FB Neo License (non-commercial, with MAME terms) | 2.0.0 |
 | [`@nostplay/snes-core`](packages/snes-core/README.md) | Snes9x (SNES) | [snes9x](https://github.com/libretro/snes9x) @ `af870e0` | Snes9x 许可证（仅非商业/个人使用） | 1.0.0 |
 
 新核心沿用相同结构和命名（`@nostplay/<platform>-core`），作为独立 workspace
@@ -22,6 +22,9 @@
 
 > Snes9x 采用非商业/个人使用许可证，再分发前请阅读
 > `packages/snes-core/NOTICE.md`。
+>
+> FBNeo 采用非商业许可证（附带 MAME 条款），并要求公开修改后的源码；再分发前请
+> 阅读 `packages/neo-core/NOTICE.md` 与 `packages/neo-core/SOURCE.md`。
 
 ## 目录结构
 
@@ -31,7 +34,7 @@ packages/
   mgba-core/          mGBA WASM 运行时（GBA / GB / GBC）
   nds-core/           melonDS WASM 运行时（NDS）
   ngp-core/           Beetle NGP WASM 运行时（Neo Geo Pocket / Color）
-  neo-core/           Geolith + lithogen WASM 运行时（Neo Geo AES / MVS）
+  neo-core/           FinalBurn Neo（FBNeo）WASM 运行时（Neo Geo AES / MVS）
   snes-core/          Snes9x WASM 运行时（SNES）
     src/              TypeScript 运行时（核心不依赖 Cocos / 微信 / DOM / Node）
     native/           C++ WASM 适配层

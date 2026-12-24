@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
+  NEO_BATTERY_BYTES,
   NEO_FRAME_RATE_AES,
   NEO_FRAME_RATE_MVS,
   NEO_INPUT,
@@ -26,8 +27,17 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** Build a minimal store-only (uncompressed) ZIP. */
-function makeZip(files) {
+/** Build a minimal empty store-only ZIP archive (valid signature, no entries). */
+function makeEmptyZip() {
+  const end = new Uint8Array(22);
+  const view = new DataView(end.buffer);
+  view.setUint32(0, 0x06054b50, true);
+  return end;
+}
+
+/** Build a minimal single-entry store-only ZIP archive. */
+function makeZip(files = []) {
+  if (files.length === 0) return makeEmptyZip();
   const chunks = [];
   const central = [];
   let offset = 0;
@@ -73,39 +83,12 @@ function makeZip(files) {
   ]);
 }
 
-function makeNeoRom() {
-  const sizes = [0x10000, 0x1000, 0x1000, 0x1000, 0, 0x1000];
-  const total = 4096 + sizes.reduce((a, b) => a + b, 0);
-  const rom = new Uint8Array(total);
-  const view = new DataView(rom.buffer);
-  rom.set([0x4e, 0x45, 0x4f, 0x01], 0);
-  sizes.forEach((size, i) => view.setUint32(4 + i * 4, size, true));
-  view.setUint32(40, 0, true);
-  rom.set(new TextEncoder().encode('TEST'), 44);
-  return rom;
-}
-
-function makeBios({ mvs = false } = {}) {
-  const zero = (size) => new Uint8Array(size);
-  if (mvs) {
-    return makeZip([
-      ['sp-u2.sp1', zero(0x20000)],
-      ['000-lo.lo', zero(0x20000)],
-      ['sfix.sfix', zero(0x20000)],
-      ['sm1.sm1', zero(0x20000)],
-    ]);
-  }
-  return makeZip([
-    ['neo-epo.bin', zero(0x20000)],
-    ['000-lo.lo', zero(0x20000)],
-  ]);
-}
-
-test('exports metadata and Geolith ABI', async () => {
+test('exports metadata and FBNeo ABI', async () => {
   assert.equal(NEO_SCREEN_WIDTH, 304);
   assert.equal(NEO_SCREEN_HEIGHT, 224);
-  assert.ok(Math.abs(NEO_FRAME_RATE_AES - 59.599484) < 1e-6);
-  assert.ok(Math.abs(NEO_FRAME_RATE_MVS - 59.185606) < 1e-6);
+  assert.equal(NEO_BATTERY_BYTES, 196_608);
+  assert.ok(Math.abs(NEO_FRAME_RATE_AES - 59.18) < 1e-6);
+  assert.ok(Math.abs(NEO_FRAME_RATE_MVS - 59.18) < 1e-6);
   const instance = await instantiateNeoWasm(wasmBytes);
   for (const name of [
     'neo_wasm_init',
@@ -113,81 +96,19 @@ test('exports metadata and Geolith ABI', async () => {
     'neo_wasm_run_frame',
     'neo_wasm_set_player_buttons',
     'neo_wasm_battery_ptr',
+    'neo_wasm_error_ptr',
+    'neo_wasm_error_len',
   ]) {
     assert.equal(typeof instance.exports[name], 'function', name);
   }
-});
-
-test('runs AES .neo ROM with BIOS zip, video, audio and state round-trip', async () => {
-  const core = new NeoCore({
-    instantiate: (imports) => instantiateNeoWasm(wasmBytes, imports),
-  });
-  try {
-    await core.initialize();
-    core.loadRom(makeNeoRom(), makeBios());
-    assert.equal(core.getSystem(), 'aes');
-    assert.equal(core.getVideoSize().width, 304);
-    assert.equal(core.getVideoSize().height, 224);
-
-    const frame = core.runFrame(NEO_INPUT.A | NEO_INPUT.C | NEO_INPUT.START, NEO_INPUT.B);
-    assert.equal(frame.system, 'aes');
-    assert.equal(frame.width, 304);
-    assert.equal(frame.height, 224);
-    assert.equal(frame.audioSampleRate, 44_100);
-    assert.equal(frame.audioChannels, 2);
-    assert.equal(core.getFrameBuffer().byteLength, 304 * 224 * 4);
-    assert.ok(core.getAudioSamples().length > 0);
-    assert.equal(frame.audioFrameCount, core.getAudioSamples().length / 2);
-    assert.ok(core.getFrameRate() > 59);
-    assert.equal(core.runFrame(0).frameNumber, frame.frameNumber + 1);
-
-    const state = core.saveState();
-    assert.ok(state.byteLength > 0);
-    core.reset();
-    core.loadState(state);
-    assert.equal(core.runFrame(0).frameNumber, 1);
-
-    const battery = core.getBatterySave();
-    assert.ok(battery);
-    assert.equal(battery.byteLength, 75776);
-    const modified = battery.slice();
-    modified[0x10000] = 0x42;
-    core.loadBatterySave(modified);
-    assert.deepEqual(core.getBatterySave(), modified);
-    assert.throws(
-      () => core.loadBatterySave(modified.slice(0, 10)),
-      (error) => error instanceof NeoCoreError && error.code === 'BATTERY_RESTORE_FAILED',
-    );
-  } finally {
-    core.dispose();
-  }
-});
-
-test('supports MVS mode and reports MVS frame rate', async () => {
-  const core = new NeoCore({
-    instantiate: (imports) => instantiateNeoWasm(wasmBytes, imports),
-    system: 'mvs',
-    region: 'us',
-  });
-  try {
-    await core.initialize();
-    core.loadRom(makeNeoRom(), makeBios({ mvs: true }));
-    assert.equal(core.getSystem(), 'mvs');
-    assert.ok(Math.abs(core.getFrameRate() - NEO_FRAME_RATE_MVS) < 1e-6);
-    assert.equal(core.runFrame(NEO_INPUT.SELECT).width, 304);
-    assert.throws(
-      () => core.setSystem('aes'),
-      (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
-    );
-  } finally {
-    core.dispose();
-  }
+  assert.equal(typeof createNeoWasmImports().env._emscripten_throw_longjmp, 'function');
 });
 
 test('rejects invalid ROM/BIOS and enforces lifecycle errors', async () => {
   const core = new NeoCore({
     instantiate: (imports) => instantiateNeoWasm(wasmBytes, imports),
   });
+  const emptyZip = makeEmptyZip();
   assert.throws(
     () => core.runFrame(0),
     (error) => error instanceof NeoCoreError && error.code === 'NOT_INITIALIZED',
@@ -198,24 +119,46 @@ test('rejects invalid ROM/BIOS and enforces lifecycle errors', async () => {
     (error) => error instanceof NeoCoreError && error.code === 'NOT_LOADED',
   );
   assert.throws(
-    () => core.loadRom(new Uint8Array(10), makeBios()),
+    () => core.saveState(),
+    (error) => error instanceof NeoCoreError && error.code === 'NOT_LOADED',
+  );
+  assert.throws(
+    () => core.loadRom(emptyZip, emptyZip, { setName: '' }),
+    (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => core.loadRom(new Uint8Array(10), emptyZip, { setName: 'twinspri' }),
     (error) => error instanceof NeoCoreError && error.code === 'INVALID_ROM',
   );
   assert.throws(
-    () => core.loadRom(makeNeoRom(), new Uint8Array(0)),
+    () => core.loadRom(emptyZip, new Uint8Array(10), { setName: 'twinspri' }),
     (error) => error instanceof NeoCoreError && error.code === 'BIOS_LOAD_FAILED',
   );
   assert.throws(
-    () => core.loadRom(makeNeoRom(), new Uint8Array([1, 2, 3])),
+    () => core.loadRom(emptyZip, new Uint8Array(0), { setName: 'twinspri' }),
     (error) => error instanceof NeoCoreError && error.code === 'BIOS_LOAD_FAILED',
   );
   assert.throws(
-    () => core.loadRom(new Uint8Array(4096), makeBios()),
-    (error) => error instanceof NeoCoreError && error.code === 'INVALID_ROM',
+    () => core.loadRom(emptyZip, makeZip([['sfix.sfix', new Uint8Array(8)]]), { setName: 'twinspri' }),
+    (error) => error instanceof NeoCoreError
+      && error.code === 'ROM_LOAD_FAILED'
+      && /FBNeo|missing ROM|required/i.test(error.message),
+  );
+  assert.throws(
+    () => core.setSystem('bogus'),
+    (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => core.setRegion('bogus'),
+    (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
   );
   assert.throws(
     () => core.loadState(new Uint8Array(0)),
     (error) => error instanceof NeoCoreError && error.code === 'STATE_RESTORE_FAILED',
+  );
+  assert.throws(
+    () => core.loadBatterySave(new Uint8Array(10)),
+    (error) => error instanceof NeoCoreError && error.code === 'BATTERY_RESTORE_FAILED',
   );
   core.dispose();
   core.dispose();
@@ -229,32 +172,85 @@ test('supports host-provided WXWebAssembly-style instantiate factory', async () 
   });
   try {
     await core.initialize();
-    core.loadRom(makeNeoRom(), makeBios());
-    assert.equal(core.runFrame(0).audioSampleRate, 44_100);
+    assert.equal(core.getVideoSize().width, 304);
+    assert.equal(core.getVideoSize().height, 224);
   } finally {
     core.dispose();
   }
 });
 
-test('converts a ZIP ROM through the configured converter before loading', async () => {
-  const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
-  const calls = [];
+const realRomPath = process.env.FBNEO_TEST_ROM_ZIP;
+const realBiosPath = process.env.FBNEO_TEST_BIOS_ZIP;
+const realSetName = process.env.FBNEO_TEST_SET_NAME ?? 'twinspri';
+
+test('runs a real Neo Geo ZIP ROM (set FBNEO_TEST_ROM_ZIP/FBNEO_TEST_BIOS_ZIP)', {
+  skip: !realRomPath || !realBiosPath,
+}, async () => {
+  const romZip = await readFile(realRomPath);
+  const biosZip = await readFile(realBiosPath);
   const core = new NeoCore({
     instantiate: (imports) => instantiateNeoWasm(wasmBytes, imports),
-    zipConverter: {
-      convertFirst(bytes, names) {
-        calls.push({ bytes, names });
-        return makeNeoRom();
-      },
-    },
   });
   try {
     await core.initialize();
-    core.loadRom(zipBytes, makeBios(), { setNames: ['mslug', '3countb'] });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].bytes, zipBytes);
-    assert.deepEqual(calls[0].names, ['mslug', '3countb']);
-    assert.equal(core.runFrame(0).audioSampleRate, 44_100);
+    core.loadRom(romZip, biosZip, { setName: realSetName });
+    assert.equal(core.getSystem(), 'aes');
+    assert.deepEqual(core.getVideoSize(), { width: 304, height: 224 });
+    assert.ok(Math.abs(core.getFrameRate() - 59.18) < 0.02);
+
+    const frame = core.runFrame(
+      NEO_INPUT.A | NEO_INPUT.C | NEO_INPUT.START,
+      NEO_INPUT.B,
+    );
+    assert.equal(frame.width, 304);
+    assert.equal(frame.height, 224);
+    assert.ok(frame.audioFrameCount > 0);
+    assert.equal(frame.audioChannels, 2);
+    assert.ok(frame.audioSampleRate > 43_000 && frame.audioSampleRate < 45_000);
+    assert.equal(core.getFrameBuffer().byteLength, 304 * 224 * 4);
+    assert.ok(core.getAudioSamples().length > 0);
+    assert.equal(core.runFrame(0).frameNumber, frame.frameNumber + 1);
+
+    const state = core.saveState();
+    assert.ok(state.byteLength > 0);
+    core.runFrame(0);
+    core.loadState(state);
+    assert.equal(core.runFrame(0).frameNumber, 1);
+
+    const battery = core.getBatterySave();
+    assert.ok(battery);
+    assert.equal(battery.byteLength, NEO_BATTERY_BYTES);
+    const modified = battery.slice();
+    modified[0x10000 + 0x20] = 0x42;
+    core.loadBatterySave(modified);
+    assert.deepEqual(core.getBatterySave(), modified);
+
+    core.reset();
+    assert.equal(core.runFrame(0).width, 304);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('loads a real Neo Geo ZIP ROM in MVS mode', {
+  skip: !realRomPath || !realBiosPath,
+}, async () => {
+  const romZip = await readFile(realRomPath);
+  const biosZip = await readFile(realBiosPath);
+  const core = new NeoCore({
+    instantiate: (imports) => instantiateNeoWasm(wasmBytes, imports),
+    system: 'mvs',
+    region: 'us',
+  });
+  try {
+    await core.initialize();
+    core.loadRom(romZip, biosZip, { setName: realSetName });
+    assert.equal(core.getSystem(), 'mvs');
+    assert.equal(core.runFrame(NEO_INPUT.SELECT).width, 304);
+    assert.throws(
+      () => core.setSystem('aes'),
+      (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
+    );
   } finally {
     core.dispose();
   }

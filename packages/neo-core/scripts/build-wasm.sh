@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Module responsibility: build an in-memory ROM WASM from pinned Geolith sources and emit a verifiable artifact.
+# Module responsibility: build the in-memory Neo Geo WASM from pinned FBNeo
+# sources (neogeo libretro subset), applying local memory-archive and
+# Emscripten build patches, then emit a verifiable artifact.
 PACKAGE="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="${GEOLITH_SOURCE_DIR:-}"
+SRC="${FBNEO_SOURCE_DIR:-}"
 OUT="$PACKAGE/wasm"
-BUILD="${GEOLITH_BUILD_DIR:-$PACKAGE/temp/neo-wasm-build}"
+BUILD="${FBNEO_BUILD_DIR:-$PACKAGE/temp/neo-wasm-build}"
 EMSDK_DIR="${EMSDK_DIR:-/private/tmp/emsdk}"
 EXPECTED_COMMIT="$(tr -d '[:space:]' < "$PACKAGE/UPSTREAM_COMMIT.txt")"
 
 if [[ -z "$SRC" ]]; then
-  echo "GEOLITH_SOURCE_DIR is required." >&2
+  echo "FBNEO_SOURCE_DIR is required." >&2
   echo "Use a full checkout at commit $EXPECTED_COMMIT." >&2
   exit 2
 fi
-if [[ ! -f "$SRC/src/geo.c" || ! -f "$SRC/src/geo_neo.c" ]]; then
-  echo "Geolith source not found: $SRC" >&2
+if [[ ! -f "$SRC/src/burner/libretro/libretro.cpp" || ! -f "$SRC/src/burn/drv/neogeo/d_neogeo.cpp" ]]; then
+  echo "FBNeo source not found: $SRC" >&2
   exit 2
 fi
 if [[ ! -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
@@ -23,15 +25,14 @@ if [[ ! -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
   exit 2
 fi
 
-# Only verify the pinned commit when the source directory has its own Git metadata, avoiding an outer repository.
 if [[ -e "$SRC/.git" ]] && git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
   ACTUAL_COMMIT="$(git -C "$SRC" rev-parse HEAD)"
   if [[ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]]; then
-    echo "Geolith source commit mismatch: expected $EXPECTED_COMMIT, got $ACTUAL_COMMIT" >&2
+    echo "FBNeo source commit mismatch: expected $EXPECTED_COMMIT, got $ACTUAL_COMMIT" >&2
     exit 2
   fi
   if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]]; then
-    echo "Geolith source has tracked local changes; use a clean checkout." >&2
+    echo "FBNeo source has tracked local changes; use a clean checkout." >&2
     exit 2
   fi
 else
@@ -40,85 +41,86 @@ fi
 
 # shellcheck disable=SC1091
 source "$EMSDK_DIR/emsdk_env.sh" >/dev/null
-command -v em++ >/dev/null || { echo "em++ not on PATH" >&2; exit 2; }
-command -v patch >/dev/null || { echo "patch not on PATH" >&2; exit 2; }
+for tool in emcc em++ emar make perl patch; do
+  command -v "$tool" >/dev/null || { echo "$tool not on PATH" >&2; exit 2; }
+done
 
 STAGE="$BUILD/src"
-if [[ ! -f "$STAGE/src/geo.c" ]]; then
-  rm -rf "$STAGE"
-  mkdir -p "$STAGE"
-  tar -C "$SRC" --exclude=.git -cf - . | tar -C "$STAGE" -xf -
-fi
-# Local modification: remove Musashi's setjmp/longjmp bus-error trap (standalone WASM does not support JS longjmp).
-if [[ ! -f "$STAGE/.emscripten-patched" ]]; then
-  patch -p1 -d "$STAGE" < "$PACKAGE/native/emscripten-no-longjmp.patch"
-  touch "$STAGE/.emscripten-patched"
-fi
+rm -rf "$STAGE"
+mkdir -p "$STAGE" "$BUILD/lr-common" "$OUT"
+tar -C "$SRC" --exclude=.git -cf - . | tar -C "$STAGE" -xf -
 
-FLAGS=(
-  -O3 -DNDEBUG
-  -DHAVE_ZLIB -DHAVE_7ZIP -DHAVE_DR_FLAC -DHAVE_FLAC -DHAVE_ZSTD
-  -DZSTD_DISABLE_ASM -DHAVE_CHDR
-  -I"$STAGE/deps"
-  -I"$STAGE/deps/libretro-common/include"
-  -I"$STAGE/deps/miniz"
-  -I"$STAGE/deps/lzma/include"
-  -I"$STAGE/deps/zstd/lib"
-  -I"$STAGE/src"
-  -I"$STAGE/libretro"
+# Local modifications: load game/BIOS ZIP archives from WASM memory instead of
+# the filesystem, and disable Musashi's setjmp/longjmp address-error trap.
+patch -p1 -d "$STAGE" < "$PACKAGE/third_party/fbneo/emscripten-memory-archive.patch"
+
+# The upstream repository ships a full driverlist.h; regenerate it for the
+# neogeo subset so referenced BurnDrv* symbols match the compiled drivers.
+(
+  cd "$STAGE"
+  perl src/dep/scripts/gamelist.pl \
+    -o src/dep/generated/driverlist.h \
+    -l gamelist.txt \
+    src/burn/drv/neogeo/d_neogeo.cpp
 )
 
-C=(
-  deps/miniz/miniz.c
-  deps/speex/resample.c
-  deps/zstd/lib/common/entropy_common.c
-  deps/zstd/lib/common/error_private.c
-  deps/zstd/lib/common/fse_decompress.c
-  deps/zstd/lib/common/zstd_common.c
-  deps/zstd/lib/common/xxhash.c
-  deps/zstd/lib/decompress/huf_decompress.c
-  deps/zstd/lib/decompress/zstd_ddict.c
-  deps/zstd/lib/decompress/zstd_decompress.c
-  deps/zstd/lib/decompress/zstd_decompress_block.c
-  src/geo.c
-  src/geo_cd.c
-  src/geo_chd.c
-  src/geo_cue.c
-  src/geo_disc.c
-  src/geo_lc8951.c
-  src/geo_lspc.c
-  src/geo_m68k.c
-  src/geo_memcard.c
-  src/geo_mixer.c
-  src/geo_neo.c
-  src/geo_rtc.c
-  src/geo_serial.c
-  src/geo_vfs.c
-  src/geo_ymfm.c
-  src/geo_z80.c
-  src/m68k/m68kcpu.c
-  src/m68k/m68kops.c
-  src/ymfm/ymfm_adpcm.c
-  src/ymfm/ymfm_opn.c
-  src/ymfm/ymfm_ssg.c
-  src/z80/z80.c
+JOBS="${JOBS:-4}"
+make -C "$STAGE/src/burner/libretro" -j"$JOBS" \
+  platform=emscripten SUBSET=neogeo \
+  CC=emcc CXX=em++ LD=em++ AR=emar \
+  TARGET=libfbneo_neogeo.a \
+  EXTERNAL_ZLIB=0 INCLUDE_7Z_SUPPORT=0 INCLUDE_CHD_SUPPORT=1 \
+  all
+
+# libretro-common objects normally supplied by a static-linking libretro
+# frontend. FBNeo's emscripten platform target assumes STATIC_LINKING=1, so
+# build the required stream/path helpers explicitly.
+LR_INC=(
+  -I"$STAGE/src/burner/libretro/libretro-common/include"
+  -I"$STAGE/src/burner/libretro"
+  -I"$STAGE/src/burn"
+  -I"$STAGE/src/burner"
+  -I"$STAGE/src/intf"
 )
-
-mkdir -p "$BUILD/obj" "$OUT"
-
-for f in "${C[@]}"; do
-  obj="$BUILD/obj/${f//\//_}.o"
-  if [[ -f "$obj" && "$obj" -nt "$STAGE/$f" && "$obj" -nt "$STAGE/.emscripten-patched" && "$obj" -nt "$PACKAGE/native/neo_wasm.cpp" ]]; then
+LR_SOURCES=(
+  libretro-common/file/file_path.c
+  libretro-common/file/file_path_io.c
+  libretro-common/file/retro_dirent.c
+  libretro-common/encodings/encoding_utf.c
+  libretro-common/compat/compat_posix_string.c
+  libretro-common/compat/compat_strcasestr.c
+  libretro-common/compat/compat_strl.c
+  libretro-common/compat/compat_strldup.c
+  libretro-common/string/stdstring.c
+  libretro-common/streams/file_stream.c
+  libretro-common/streams/file_stream_transforms.c
+  libretro-common/features/features_cpu.c
+  libretro-common/file/config_file.c
+  libretro-common/file/config_file_userdata.c
+  libretro-common/lists/string_list.c
+  libretro-common/memmap/memalign.c
+  libretro-common/time/rtime.c
+  libretro-common/vfs/vfs_implementation.c
+)
+for f in "${LR_SOURCES[@]}"; do
+  obj="$BUILD/lr-common/$(basename "${f%.c}").o"
+  if [[ -f "$obj" && "$obj" -nt "$STAGE/$f" ]]; then
     continue
   fi
   echo "CC  $f"
-  emcc "${FLAGS[@]}" -std=gnu11 -Wno-unused-function -Wno-unused-variable -Wno-pointer-sign -c "$STAGE/$f" -o "$obj"
+  emcc -c -O3 -DNDEBUG -D__LIBRETRO__ -DLSB_FIRST -std=gnu99 \
+    "${LR_INC[@]}" "$STAGE/src/burner/libretro/$f" -o "$obj"
 done
 
-em++ "${FLAGS[@]}" -std=gnu++17 -c "$PACKAGE/native/neo_wasm.cpp" -o "$BUILD/obj/neo_wasm.o"
-emar rcs "$BUILD/libgeo.a" "$BUILD"/obj/*.o
+echo "CXX native/neo_wasm.cpp"
+em++ -O3 -std=gnu++17 -D__LIBRETRO__ -DSUPPORT_SPLIT_DRIVER -DBUILD_NEOGEO -DLSB_FIRST \
+  -I"$STAGE/src/burner/libretro" \
+  -I"$STAGE/src/burner/libretro/libretro-common/include" \
+  -I"$STAGE/src/burn" \
+  -I"$STAGE/src/burner" \
+  -c "$PACKAGE/native/neo_wasm.cpp" -o "$BUILD/neo_wasm.o"
 
-EXPORTS='["_malloc","_free","_neo_wasm_init","_neo_wasm_dispose","_neo_wasm_set_system","_neo_wasm_set_region","_neo_wasm_load_rom","_neo_wasm_reset","_neo_wasm_set_player_buttons","_neo_wasm_run_frame","_neo_wasm_framebuffer_ptr","_neo_wasm_framebuffer_len","_neo_wasm_framebuffer_width","_neo_wasm_framebuffer_height","_neo_wasm_audio_ptr","_neo_wasm_audio_len","_neo_wasm_audio_sample_rate","_neo_wasm_audio_channels","_neo_wasm_system_type","_neo_wasm_frame_rate_milli","_neo_wasm_capture_state","_neo_wasm_state_ptr","_neo_wasm_state_len","_neo_wasm_restore_state","_neo_wasm_battery_ptr","_neo_wasm_battery_len","_neo_wasm_load_battery"]'
+EXPORTS='["_malloc","_free","_neo_wasm_init","_neo_wasm_dispose","_neo_wasm_set_system","_neo_wasm_set_region","_neo_wasm_load_rom","_neo_wasm_reset","_neo_wasm_set_player_buttons","_neo_wasm_run_frame","_neo_wasm_framebuffer_ptr","_neo_wasm_framebuffer_len","_neo_wasm_framebuffer_width","_neo_wasm_framebuffer_height","_neo_wasm_audio_ptr","_neo_wasm_audio_len","_neo_wasm_audio_sample_rate","_neo_wasm_audio_channels","_neo_wasm_system_type","_neo_wasm_frame_rate_milli","_neo_wasm_capture_state","_neo_wasm_state_ptr","_neo_wasm_state_len","_neo_wasm_restore_state","_neo_wasm_battery_ptr","_neo_wasm_battery_len","_neo_wasm_load_battery","_neo_wasm_error_ptr","_neo_wasm_error_len"]'
 
 em++ -O3 -std=gnu++17 --no-entry \
   -sSTANDALONE_WASM=1 \
@@ -131,8 +133,9 @@ em++ -O3 -std=gnu++17 --no-entry \
   -sSUPPORT_LONGJMP=0 \
   -sERROR_ON_UNDEFINED_SYMBOLS=1 \
   -sEXPORTED_FUNCTIONS="$EXPORTS" \
-  "$BUILD/obj/neo_wasm.o" \
-  "$BUILD/libgeo.a" \
+  "$BUILD/neo_wasm.o" \
+  "$BUILD"/lr-common/*.o \
+  "$STAGE/src/burner/libretro/libfbneo_neogeo.a" \
   -lm \
   -o "$OUT/neo.wasm"
 

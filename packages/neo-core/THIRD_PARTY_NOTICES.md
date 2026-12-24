@@ -1,70 +1,32 @@
 # Third-Party Notices
 
-## Geolith
+## FinalBurn Neo (FBNeo)
 
-- Project: Geolith (libretro port)
-- Source: <https://github.com/libretro/geolith-libretro>
-- Commit: `b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`
-- License: BSD 3-Clause (`BSD-3-Clause`)
-- Copyright: Rupert Carmichael and contributors
+- Project: FinalBurn Neo (FBNeo)
+- Source: <https://github.com/libretro/fbneo>
+- Commit: `88e7f4a5966d1f5f6e9a6ea889c406dce7b3d4ab`
+- License: FB Neo license plus MAME license terms; see `LICENSE`
+- Copyright: Team FB Neo and contributors; portions copyright Dave (FinalBurn),
+  MAMEdev and contributors
 - Included text: `LICENSE`
 
-## lithogen
+## Bundled and statically linked components
 
-- Project: lithogen (MAME Neo Geo ZIP to TerraOnion `.neo` converter)
-- Source: <https://github.com/carmiker/lithogen>
-- Commit: `ef0f9bd94e31689def44b49e0f8351e0206b622d`
-- License: BSD 3-Clause (`BSD-3-Clause`)
-- Copyright: Rupert Carmichael; decryption algorithms, tables, and ROM layout
-  data are derived from MAME (BSD-3-Clause), copyright-holders S. Smith,
-  David Haywood, Fabio Priuli, and the MAME development team
-- Included text: `third_party/lithogen/LICENSE`
-- Bundled component: miniz (MIT; see `licenses/miniz-MIT.txt`)
-- Local wrapper and build-time patch: `third_party/lithogen/neo_convert_wasm.c`,
-  `third_party/lithogen/zipio-memory.patch`
-- Packaged artifact: `wasm/lithogen.wasm`
+The packaged `wasm/neo.wasm` is built from the `neogeo` libretro subset of the
+pinned FBNeo tree.
 
-## Musashi 68000
-
-- Source: `src/m68k/` in the pinned Geolith tree
-- License: MIT
-- Copyright: Karl Stenerud
-- Included text: `licenses/musashi-readme.txt`
-
-## YMFM-C
-
-- Source: `src/ymfm/` in the pinned Geolith tree
-- License: BSD 3-Clause
-- Copyright: Aaron Giles, Rupert Carmichael
-- Included text: `licenses/ymfm-BSD-3-Clause.txt`
-
-## Jolly Good Z80
-
-- Source: `src/z80/` in the pinned Geolith tree
-- License: MIT
-- Copyright: Nicolas Allemand, Rupert Carmichael, rofl0r
-- Included text: `licenses/jolly-good-z80-MIT.txt`
-
-## miniz
-
-- Source: `deps/miniz/` in the pinned Geolith tree
-- License: MIT
-- Copyright: RAD Game Tools, Valve Software, Rich Geldreich, Tenacious Software
-- Included text: `licenses/miniz-MIT.txt`
-
-## Speex resampler
-
-- Source: `deps/speex/` in the pinned Geolith tree
-- License: BSD 3-Clause
-- Copyright: Xiph.org Foundation
-- Included text: `licenses/speex-BSD-3-Clause.txt`
-
-## zstd
-
-- Source: `deps/zstd/` in the pinned Geolith tree
-- License: BSD 3-Clause
-- Copyright: Meta Platforms, Inc. and contributors
-- Included text: `licenses/zstd-BSD-3-Clause.txt`
+- Musashi 68000 CPU core — MIT (`licenses/musashi-readme.txt`)
+- YMFM — BSD 3-Clause (`licenses/ymfm-BSD-3-Clause.txt`)
+- zlib — zlib license (`licenses/zlib.txt`)
+- Zstandard (zstd) — BSD 3-Clause (`licenses/zstd-BSD-3-Clause.txt`)
+- libchdr — BSD 3-Clause (`licenses/libchdr-BSD-3-Clause.txt`)
+- LZMA SDK — public domain (`licenses/lzma-public-domain.txt`)
+- dr_libs — Unlicense or MIT No Attribution (`licenses/dr_libs-Unlicense-MIT.txt`)
+- plutosvg — MIT (`licenses/plutosvg-MIT.txt`)
+- plutovg — MIT (`licenses/plutovg-MIT.txt`)
+- libspng — BSD 2-Clause (`licenses/libspng-BSD-2-Clause.txt`)
+- libpng-derived rasterizer portions in libspng — PNG Reference Library
+  License 2.0 (`licenses/libpng-2.0.txt`)
 
 ## Emscripten runtime support
 

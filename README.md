@@ -14,7 +14,7 @@ English | [Chinese](README.zh-CN.md)
 | [`@nostplay/mgba-core`](packages/mgba-core/README.md) | mGBA (GBA / GB / GBC) | [mGBA](https://github.com/mgba-emu/mgba) @ `26b7884` (0.10.5) | `MPL-2.0 AND LGPL-2.1-or-later AND BSD-3-Clause` | 1.0.0 |
 | [`@nostplay/nds-core`](packages/nds-core/README.md) | melonDS (NDS) | [melonDS](https://github.com/melonDS-emu/melonDS) @ `b86390e` (1.1) | `GPL-3.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-3-Clause AND BSD-2-Clause AND Unlicense` | 1.0.0 |
 | [`@nostplay/ngp-core`](packages/ngp-core/README.md) | Beetle NGP (Neo Geo Pocket / Color) | [beetle-ngp-libretro](https://github.com/libretro/beetle-ngp-libretro) @ `a50d5ac` | `GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT` | 1.0.0 |
-| [`@nostplay/neo-core`](packages/neo-core/README.md) | Geolith (Neo Geo AES / MVS) + lithogen (ZIP→.neo) | [geolith-libretro](https://github.com/libretro/geolith-libretro) @ `b165a0d` | `BSD-3-Clause AND MIT` | 1.0.0 |
+| [`@nostplay/neo-core`](packages/neo-core/README.md) | FinalBurn Neo (Neo Geo AES / MVS) | [fbneo](https://github.com/libretro/fbneo) @ `88e7f4a` | FB Neo License (non-commercial, with MAME terms) | 2.0.0 |
 | [`@nostplay/snes-core`](packages/snes-core/README.md) | Snes9x (SNES) | [snes9x](https://github.com/libretro/snes9x) @ `af870e0` | Snes9x License (non-commercial, personal use only) | 1.0.0 |
 
 New cores follow the same layout and naming (`@nostplay/<platform>-core`) and
@@ -22,6 +22,10 @@ are added under `packages/` as separate workspace packages.
 
 > Snes9x is distributed under its non-commercial, personal-use license; see
 > `packages/snes-core/NOTICE.md` before redistribution.
+>
+> FBNeo is distributed under its non-commercial license with additional MAME
+> license terms and requires modified source to be made public; see
+> `packages/neo-core/NOTICE.md` and `packages/neo-core/SOURCE.md`.
 
 ## Layout
 
@@ -31,7 +35,7 @@ packages/
   mgba-core/          mGBA WASM runtime (GBA / GB / GBC)
   nds-core/           melonDS WASM runtime (NDS)
   ngp-core/           Beetle NGP WASM runtime (Neo Geo Pocket / Color)
-  neo-core/           Geolith + lithogen WASM runtime (Neo Geo AES / MVS)
+  neo-core/           FinalBurn Neo (FBNeo) WASM runtime (Neo Geo AES / MVS)
   snes-core/          Snes9x WASM runtime (SNES)
     src/              TypeScript runtime (no Cocos / WeChat / DOM / Node in core)
     native/           C++ WASM adapter

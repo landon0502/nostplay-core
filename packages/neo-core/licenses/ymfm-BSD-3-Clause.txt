@@ -1,6 +1,6 @@
-/*
-Copyright (c) 2021 Aaron Giles
-Copyright (c) 2022 Rupert Carmichael
+BSD 3-Clause License
+
+Copyright (c) 2021, Aaron Giles
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -27,14 +27,3 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*/
-
-#ifndef YMFM_H
-#define YMFM_H
-
-#include <assert.h>
-
-// external I/O access classes
-enum {
-	ACCESS_IO = 0,
-	ACCESS_ADPCM_A,

@@ -1,13 +1,9 @@
 /**
- * Module responsibility: provide a Geolith WASM runtime independent of Cocos, WeChat or Node.
- * The host only injects the WASM instantiate factory; this module handles Neo Geo AES/MVS `.neo` ROMs,
- * BIOS zips, two-player input, RGBA frames, PCM, snapshots and battery saves.
- * Only one thread may drive `runFrame` after instantiation.
+ * Module responsibility: provide a FinalBurn Neo (FBNeo) WASM runtime independent of
+ * Cocos, WeChat or Node. The host only injects the WASM instantiate factory; this module
+ * handles Neo Geo AES/MVS MAME ZIP ROM sets, BIOS zips, two-player input, RGBA frames,
+ * PCM, snapshots and battery saves. Only one thread may drive `runFrame` after instantiation.
  */
-
-import { isZipArchive, NeoZipConverter } from './zip-converter.js';
-
-export * from './zip-converter.js';
 
 /** Project input bit order: low 8 bits match other packages; C/D extend bits 8/9. */
 export const NEO_INPUT = {
@@ -25,11 +21,11 @@ export const NEO_INPUT = {
 
 export type NeoInputButton = keyof typeof NEO_INPUT;
 
-/** Visible area after Geolith's default 8-pixel horizontal overscan crop per side. */
+/** Default visible area reported by FBNeo for Neo Geo cartridge ROMs. */
 export const NEO_SCREEN_WIDTH = 304;
 export const NEO_SCREEN_HEIGHT = 224;
-export const NEO_FRAME_RATE_AES = 59.599484;
-export const NEO_FRAME_RATE_MVS = 59.185606;
+export const NEO_FRAME_RATE_AES = 59.18;
+export const NEO_FRAME_RATE_MVS = 59.18;
 export const NEO_SYSTEM_TYPE = {
   UNKNOWN: 0,
   AES: 1,
@@ -41,7 +37,9 @@ export type NeoRegion = 'us' | 'jp' | 'as' | 'eu';
 const AUDIO_CHANNELS = 2;
 const BYTES_PER_PIXEL = 4;
 const DEFAULT_AUDIO_SAMPLE_RATE = 44_100;
-const BATTERY_BYTES = 0x10000 + 0x800 + 0x2000; // NVRAM + MemoryCard + CartRAM
+/** [NVRAM 64 KiB][MemoryCard 128 KiB] */
+export const NEO_BATTERY_BYTES = 0x10000 + 0x20000;
+const BATTERY_BYTES = NEO_BATTERY_BYTES;
 
 const STATUS = {
   OK: 0,
@@ -81,16 +79,11 @@ export interface NeoCoreOptions {
   region?: NeoRegion;
   /** Optional stage callback for diagnostics only; must not change core state. */
   onStage?: (stage: NeoStage) => void;
-  /** Optional ZIP converter; enables `loadRom` to accept MAME `.zip` archives. */
-  zipConverter?: NeoZipConverter;
 }
 
 export interface NeoRomLoadOptions {
-  /**
-   * MAME set names to try in order when `rom` is a `.zip` archive.
-   * Unknown names are skipped; only `UNKNOWN_ROMSET` advances to the next one.
-   */
-  setNames?: readonly string[];
+  /** MAME/FBNeo ROM set name (for example `mslug` or `twinspri`). */
+  setName: string;
 }
 
 export interface NeoFrameResult {
@@ -145,6 +138,7 @@ interface NeoWasmExports {
     romLength: number,
     biosPointer: number,
     biosLength: number,
+    setNamePointer: number,
   ): number;
   neo_wasm_reset(): number;
   neo_wasm_set_player_buttons(port: number, mask: number): void;
@@ -166,10 +160,12 @@ interface NeoWasmExports {
   neo_wasm_battery_ptr(): number;
   neo_wasm_battery_len(): number;
   neo_wasm_load_battery(pointer: number, length: number): number;
+  neo_wasm_error_ptr(): number;
+  neo_wasm_error_len(): number;
 }
 
 /**
- * High-level Geolith WASM wrapper.
+ * High-level FBNeo WASM wrapper.
  * Frame and audio views expire next frame; snapshots and battery saves return independent copies.
  */
 export class NeoCore {
@@ -190,7 +186,7 @@ export class NeoCore {
     this.pendingRegion = options.region ?? 'us';
   }
 
-  /** Instantiate and initialize Geolith; repeated calls return immediately. */
+  /** Instantiate and initialize FBNeo; repeated calls return immediately. */
   async initialize(): Promise<void> {
     if (this.wasm) return;
     this.options.onStage?.('wasm-instantiating');
@@ -233,82 +229,77 @@ export class NeoCore {
   }
 
   /**
-   * Load a `.neo` ROM and BIOS zip.
-   * AES requires `aes.zip`, MVS requires `neogeo.zip`; both are host-supplied files.
-   * When `rom` starts with a ZIP signature, a `zipConverter` must be configured
-   * in `NeoCoreOptions` and `options.setNames` must list candidate MAME set names.
+   * Load a MAME/FBNeo Neo Geo ROM set ZIP and a BIOS ZIP (`neogeo.zip`).
+   * FBNeo chooses the emulated hardware/BIOS from `setName` plus the BIOS archive.
+   * `initialize()` must have completed first.
    */
-  loadRom(rom: Uint8Array, biosZip: Uint8Array, options: NeoRomLoadOptions = {}): void {
-    if (!isZipArchive(rom) && rom.byteLength < 4096) {
-      throw new NeoCoreError('INVALID_ROM', 'Neo Geo .neo ROM is empty or too small');
+  loadRom(romZip: Uint8Array, biosZip: Uint8Array, options: NeoRomLoadOptions): void {
+    const setName = typeof options?.setName === 'string'
+      ? options.setName.trim().toLowerCase().replace(/\.zip$/, '')
+      : '';
+    if (!setName) {
+      throw new NeoCoreError('INVALID_ARGUMENT', 'Neo Geo ROM set name is required');
     }
     if (biosZip.byteLength === 0) {
       throw new NeoCoreError('BIOS_LOAD_FAILED', 'Neo Geo BIOS zip is empty');
-    }
-    let romBytes = rom;
-    if (isZipArchive(rom)) {
-      if (!options.setNames || options.setNames.length === 0) {
-        throw new NeoCoreError(
-          'INVALID_ARGUMENT',
-          'Neo Geo ZIP ROM requires at least one MAME set name in options.setNames',
-        );
-      }
-      const zipConverter = this.options.zipConverter;
-      if (!zipConverter) {
-        throw new NeoCoreError(
-          'ZIP_CONVERTER_REQUIRED',
-          'Neo Geo ZIP ROM requires a NeoZipConverter in NeoCoreOptions',
-        );
-      }
-      try {
-        romBytes = zipConverter.convertFirst(rom, options.setNames);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new NeoCoreError('ZIP_CONVERSION_FAILED', `Neo Geo ZIP conversion failed: ${message}`);
-      }
-    }
-    if (romBytes.byteLength < 4096) {
-      throw new NeoCoreError('INVALID_ROM', 'Neo Geo .neo ROM is empty or too small');
     }
     const wasm = this.requireWasm();
     this.loaded = false;
     this.resetRuntimeState('unknown');
     this.options.onStage?.('rom-loading');
 
-    const romPointer = wasm.malloc(romBytes.byteLength);
-    if (!romPointer) {
-      throw new NeoCoreError('ROM_LOAD_FAILED', 'Neo Geo ROM memory allocation failed');
-    }
+    const romPointer = wasm.malloc(Math.max(romZip.byteLength, 1));
     let biosPointer = 0;
+    let namePointer = 0;
     try {
-      new Uint8Array(wasm.memory.buffer, romPointer, romBytes.byteLength).set(romBytes);
+      if (!romPointer) {
+        throw new NeoCoreError('ROM_LOAD_FAILED', 'Neo Geo ROM memory allocation failed');
+      }
+      if (romZip.byteLength > 0) {
+        new Uint8Array(wasm.memory.buffer, romPointer, romZip.byteLength).set(romZip);
+      }
       biosPointer = wasm.malloc(biosZip.byteLength);
       if (!biosPointer) {
         throw new NeoCoreError('BIOS_LOAD_FAILED', 'Neo Geo BIOS memory allocation failed');
       }
       new Uint8Array(wasm.memory.buffer, biosPointer, biosZip.byteLength).set(biosZip);
+      const nameBytes = encodeAscii(setName);
+      namePointer = wasm.malloc(nameBytes.byteLength);
+      if (!namePointer) {
+        throw new NeoCoreError('ROM_LOAD_FAILED', 'Neo Geo ROM set name memory allocation failed');
+      }
+      new Uint8Array(wasm.memory.buffer, namePointer, nameBytes.byteLength).set(nameBytes);
       const status = wasm.neo_wasm_load_rom(
         romPointer,
-        romBytes.byteLength,
+        romZip.byteLength,
         biosPointer,
         biosZip.byteLength,
+        namePointer,
       );
       if (status !== STATUS.OK) {
+        const detail = this.readWasmError(wasm);
         const code = status === STATUS.INVALID_ROM
           ? 'INVALID_ROM'
           : status === STATUS.BIOS_LOAD_FAILED
             ? 'BIOS_LOAD_FAILED'
-            : 'ROM_LOAD_FAILED';
-        throw new NeoCoreError(code, `Neo Geo failed to load ROM: ${status}`);
+            : status === STATUS.INVALID_ARGUMENT
+              ? 'INVALID_ARGUMENT'
+              : 'ROM_LOAD_FAILED';
+        throw new NeoCoreError(
+          code,
+          detail ? `Neo Geo failed to load ROM: ${detail}` : `Neo Geo failed to load ROM: ${status}`,
+        );
       }
     } finally {
+      if (namePointer) wasm.free(namePointer);
       if (biosPointer) wasm.free(biosPointer);
-      wasm.free(romPointer);
+      if (romPointer) wasm.free(romPointer);
     }
 
     const system = this.readSystem();
     this.resetRuntimeState(system);
     this.loaded = true;
+    this.audioSampleRate = wasm.neo_wasm_audio_sample_rate();
     this.options.onStage?.('rom-ready');
   }
 
@@ -341,8 +332,8 @@ export class NeoCore {
     const width = wasm.neo_wasm_framebuffer_width();
     const height = wasm.neo_wasm_framebuffer_height();
     if (
-      width !== NEO_SCREEN_WIDTH
-      || height !== NEO_SCREEN_HEIGHT
+      width === 0
+      || height === 0
       || frameLength !== width * height * BYTES_PER_PIXEL
       || !framePointer
     ) {
@@ -386,7 +377,11 @@ export class NeoCore {
 
   /** Return the video dimensions declared for the current frame. */
   getVideoSize(): { width: number; height: number } {
-    return { width: NEO_SCREEN_WIDTH, height: NEO_SCREEN_HEIGHT };
+    if (!this.wasm) return { width: NEO_SCREEN_WIDTH, height: NEO_SCREEN_HEIGHT };
+    return {
+      width: this.wasm.neo_wasm_framebuffer_width(),
+      height: this.wasm.neo_wasm_framebuffer_height(),
+    };
   }
 
   /** Return the current frame PCM sample rate and channel count. */
@@ -399,9 +394,11 @@ export class NeoCore {
     return this.system;
   }
 
-  /** Return the emulated frame rate for the current system. */
+  /** Return the emulated frame rate reported by FBNeo for the loaded ROM. */
   getFrameRate(): number {
-    return this.system === 'mvs' ? NEO_FRAME_RATE_MVS : NEO_FRAME_RATE_AES;
+    const wasm = this.wasm;
+    const milli = wasm ? wasm.neo_wasm_frame_rate_milli() : 0;
+    return milli > 0 ? milli / 1000 : (this.system === 'mvs' ? NEO_FRAME_RATE_MVS : NEO_FRAME_RATE_AES);
   }
 
   /** Generate an independent snapshot copy; throws if no ROM is loaded or the core rejects serialization. */
@@ -443,7 +440,7 @@ export class NeoCore {
     this.frameNumber = 0;
   }
 
-  /** Return a battery save copy: [NVRAM 64K][MemoryCard 2K][CartRAM 8K]; returns null when no ROM is loaded. */
+  /** Return a battery save copy: [NVRAM 64 KiB][MemoryCard 128 KiB]; returns null when no ROM is loaded. */
   getBatterySave(): Uint8Array | null {
     const wasm = this.requireWasm();
     if (!this.loaded) return null;
@@ -453,7 +450,7 @@ export class NeoCore {
     return new Uint8Array(wasm.memory.buffer, pointer, length).slice();
   }
 
-  /** Write the battery save; length must equal 75,776 bytes. */
+  /** Write the battery save; length must equal 196,608 bytes. */
   loadBatterySave(data: Uint8Array): void {
     if (data.byteLength !== BATTERY_BYTES) {
       throw new NeoCoreError(
@@ -478,7 +475,7 @@ export class NeoCore {
     }
   }
 
-  /** Free the Geolith runtime; safe to call repeatedly. */
+  /** Free the FBNeo runtime; safe to call repeatedly. */
   dispose(): void {
     try {
       this.wasm?.neo_wasm_dispose();
@@ -518,6 +515,15 @@ export class NeoCore {
     return this.wasm;
   }
 
+  private readWasmError(wasm: NeoWasmExports): string {
+    const pointer = wasm.neo_wasm_error_ptr();
+    const length = wasm.neo_wasm_error_len();
+    if (!pointer || !length) return '';
+    return new TextDecoder().decode(
+      new Uint8Array(wasm.memory.buffer, pointer, length).slice(),
+    );
+  }
+
   private verifyExports(): void {
     const wasm = this.requireWasm();
     const memory = wasm.memory as WebAssembly.Memory | undefined;
@@ -552,6 +558,8 @@ export class NeoCore {
       'neo_wasm_battery_ptr',
       'neo_wasm_battery_len',
       'neo_wasm_load_battery',
+      'neo_wasm_error_ptr',
+      'neo_wasm_error_len',
     ];
     const missing = required.filter((name) => typeof wasm[name] !== 'function');
     if (missing.length > 0) {
@@ -587,11 +595,19 @@ export function createNeoWasmImports(
     }
     return 0;
   };
+  const unsupportedExceptionBridge = (): never => {
+    throw new Error('FBNeo WASM attempted an unsupported JS exception/longjmp bridge');
+  };
   return {
     env: {
+      invoke_vii: unsupportedExceptionBridge,
+      invoke_viii: unsupportedExceptionBridge,
+      invoke_viiiii: unsupportedExceptionBridge,
+      invoke_viiiiiii: unsupportedExceptionBridge,
+      _emscripten_throw_longjmp: unsupportedExceptionBridge,
       emscripten_notify_memory_growth: noop,
       __assert_fail: (): never => {
-        throw new Error('Neo Geo WASM assertion failed');
+        throw new Error('FBNeo WASM assertion failed');
       },
       __syscall_ftruncate64: (): number => 0,
       __syscall_unlinkat: (): number => 0,
@@ -617,8 +633,18 @@ export function createNeoWasmImports(
   };
 }
 
+function encodeAscii(text: string): Uint8Array {
+  const bytes = new Uint8Array(text.length + 1);
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    bytes[i] = code < 128 ? code : 0x3f;
+  }
+  bytes[text.length] = 0;
+  return bytes;
+}
+
 /**
- * Instantiate Geolith from binary for Web, Node tests and custom hosts.
+ * Instantiate FBNeo from binary for Web, Node tests and custom hosts.
  */
 export async function instantiateNeoWasm(
   binary: BufferSource,

@@ -1,15 +1,14 @@
 # @nostplay/neo-core
 
-面向 Neo Geo AES / MVS 卡带模拟的、与宿主无关的 Geolith WebAssembly 运行时，
-并内置独立的 lithogen WASM 转换器，可在内存中把 MAME Neo Geo `.zip` 转为
-TerraOnion `.neo`。本包运行时核心不依赖 Cocos、微信、DOM 或 Node API。宿主负责
+[English](README.md) | 中文
+
+面向 Neo Geo AES / MVS 卡带模拟的、与宿主无关的 FinalBurn Neo（FBNeo）
+WebAssembly 运行时。本包运行时核心不依赖 Cocos、微信、DOM 或 Node API。宿主负责
 注入 WASM 实例化工厂，并自行决定 ROM 加载、画面渲染与音频播放方式。
 
-> 本包是基于 Geolith 的独立封装，并非 Geolith 官方发布。源码采用
-> `BSD-3-Clause`；内含组件涉及 MIT 与 BSD-3-Clause。再分发前请评估
-> `NOTICE.md`、`SOURCE.md` 和 `THIRD_PARTY_NOTICES.md`。
-
-[English](README.md) | 中文
+> 本包是基于 FBNeo libretro 的独立封装，并非 FBNeo 官方发布。FBNeo 使用
+> **非商业**许可证（并附带 MAME 许可证条款），且要求公开修改后的源码。再分发前
+> 请评估 `LICENSE`、`NOTICE.md`、`SOURCE.md` 和 `THIRD_PARTY_NOTICES.md`。
 
 ## 工作区
 
@@ -48,15 +47,15 @@ const core = new NeoCore({
 });
 
 await core.initialize();
-// rom 为 .neo 格式文件，biosZip 为用户提供的 aes.zip 或 neogeo.zip。
-core.loadRom(neoRomBytes, biosZipBytes);
+// romZip 为 MAME/FBNeo Neo Geo ROM 集（.zip）；biosZip 为 neogeo.zip。
+core.loadRom(romZipBytes, biosZipBytes, { setName: 'twinspri' });
 
 const frame = core.runFrame(NEO_INPUT.A | NEO_INPUT.START);
 console.log(
   frame.system,            // 'aes' | 'mvs'
   frame.width,             // 304
   frame.height,            // 224
-  frame.audioSampleRate,   // 44100
+  frame.audioSampleRate,   // 约 44100（请使用 getAudioFormat().sampleRate）
   frame.audioFrameCount,
 );
 
@@ -64,64 +63,26 @@ const rgba = core.getFrameBuffer();     // RGBA8888 304x224
 const pcm = core.getAudioSamples();     // S16 交错立体声
 ```
 
-### 转换 MAME ZIP ROM 集
-
-本包附带 `wasm/lithogen.wasm`（BSD-3-Clause）与内存转换封装。可在加载前把合法
-获取的 MAME ROM 集 ZIP 转成 `.neo` 字节，或通过 `NeoCore` 传入候选 MAME set 名：
-
-```ts
-import {
-  NeoCore,
-  NeoZipConverter,
-  instantiateLithogenWasm,
-  instantiateNeoWasm,
-} from '@nostplay/neo-core';
-
-const lithogenBytes = await fetch('/neo/lithogen.wasm').then((response) =>
-  response.arrayBuffer(),
-);
-const neoWasmBytes = await fetch('/neo/neo.wasm').then((response) =>
-  response.arrayBuffer(),
-);
-const converter = new NeoZipConverter(await instantiateLithogenWasm(lithogenBytes));
-
-// 显式转换（返回独立的 .neo 字节）：
-const neoBytes = converter.convert(zipBytes, 'mslug');
-// 按顺序尝试候选 set 名；只有 UNKNOWN_ROMSET 会继续下一个：
-const neoBytes2 = converter.convertFirst(zipBytes, ['mslug', 'mslugbh']);
-
-// 也可以让 NeoCore 在 loadRom 时自动转换：
-const core = new NeoCore({
-  instantiate: (imports) => instantiateNeoWasm(neoWasmBytes, imports),
-  zipConverter: converter,
-});
-await core.initialize();
-core.loadRom(zipBytes, biosZipBytes, { setNames: ['mslug', 'mslugbh'] });
-```
-
-转换失败会抛出 `NeoZipConversionError`，带稳定的 `.code`（`EMPTY_ZIP`、
-`OUT_OF_MEMORY`、`OUTPUT_IO`、`INVALID_ARGUMENT`，或 lithogen 状态名，如
-`ZIP_OPEN_FAILED`、`UNKNOWN_ROMSET`、`MISSING_ROM`、`CRC_MISMATCH`、
-`UNSUPPORTED_RECIPE`）。`NeoCore.loadRom` 会把转换失败映射为 `NeoCoreError`
-的 `ZIP_CONVERSION_FAILED`；传入 ZIP 但未配置 `zipConverter` 时抛出
-`ZIP_CONVERTER_REQUIRED`，未提供 `setNames` 时抛出 `INVALID_ARGUMENT`。
-
 ### ROM 与 BIOS 格式
 
-- Geolith 卡带直接支持 **TerraOnion `.neo` 格式**。MAME `.zip` ROM 集可由内置
-  lithogen 转换器（`NeoZipConverter`）在内存中转换；未配置 `zipConverter` 时，
-  `loadRom` 仅接受 `.neo` 字节。宿主仅可使用其合法拥有的 ROM dump。
-- 必须提供 BIOS zip：AES 使用 `aes.zip`，MVS 使用 `neogeo.zip`（与较新的 MAME
-  集匹配）。本包从不打包 BIOS 或 ROM。
-- `setSystem('aes' | 'mvs')` 和 `setRegion(...)` 可在加载 ROM 前调用；已加载 ROM
-  时修改会被拒绝（`INVALID_ARGUMENT`）。
+- `loadRom` 直接加载 MAME/FBNeo **Neo Geo ROM 集 ZIP** 以及匹配的
+  `neogeo.zip` BIOS 归档，无需先把 ZIP 转成 `.neo`。本包补丁后的 ZIP 读取器会
+  从 WASM 内存中读取这两个归档。
+- 必须通过 `options.setName` 传入 FBNeo/MAME 驱动 set 名（例如 `twinspri`、
+  `mslug`、`3countb`），用于确定模拟的游戏驱动。可选 `.zip` 后缀和大小写会被
+  规范化。
+- 必须提供 BIOS zip，并包含所选模式需要的 BIOS 文件（例如 MVS EUR 使用
+  `sp-s3.sp1`，AES EUR 使用 `neo-epo.bin`，AES JAP 使用 `neo-po.bin`）。本包
+  从不打包 BIOS 或 ROM。
+- `setSystem('aes' | 'mvs')` 和 `setRegion(...)` 可在加载 ROM 前调用，用于选择
+  FBNeo 的 `fbneo-neogeo-mode` BIOS 配置；若 BIOS 归档中没有匹配文件，FBNeo 会
+  回退到默认 DIP。已加载 ROM 后修改会被拒绝（`INVALID_ARGUMENT`）。
 
 ### 画面
 
-LSPC 输出使用 Geolith 默认裁剪：左右各裁去 8 像素 overscan，上下各裁去 8 像素
-及 16 行垂直边框，得到 `304 x 224` 的 RGBA8888 图像（
-`NEO_SCREEN_WIDTH x NEO_SCREEN_HEIGHT`）。缩放由宿主完成（通常为 4:3 或整数
-倍缩放）。
+FBNeo 的 Neo Geo 默认输出会裁剪到 `304 x 224` 可见区域，格式为 RGBA8888
+（`NEO_SCREEN_WIDTH x NEO_SCREEN_HEIGHT`）。缩放由宿主完成（通常为 4:3 或整数
+倍缩放）。`getVideoSize()` 返回核心当前声明的实际尺寸。
 
 ### 输入
 
@@ -131,35 +92,35 @@ C/D：
 `A` bit 0、`B` bit 1、`SELECT` bit 2、`START` bit 3、`UP` bit 4、`DOWN` bit 5、
 `LEFT` bit 6、`RIGHT` bit 7、`C` bit 8、`D` bit 9。
 
-`runFrame(inputMask, player2Mask)` 支持双人。MVS 模式下 `SELECT` 为对应玩家投币；
-AES 模式下 `SELECT`/`START` 映射到主机的 Select/Start 系统位。
+`runFrame(inputMask, player2Mask)` 支持双人。MVS 模式下 `SELECT` 映射为 FBNeo
+投币键；AES 模式下映射为主机 Select 键。封装层把项目按键映射到 FBNeo 的 Neo
+Geo Classic RetroPad 布局（`A/B/C/D` -> RetroPad `B/A/Y/X`）。
 
 ### 帧率与音频
 
-AES 帧率约 `59.599484` fps，MVS 约 `59.185606` fps。请使用 `getFrameRate()`
-配合时间戳累加器调度，不要使用固定 60Hz 定时器。音频为 44100Hz 立体声 S16 PCM
-（Geolith 混音器 + 内部 Speex 重采样器）。
+FBNeo 对 Neo Geo 报告的帧率约为 `59.18` fps（AES/MVS 均如此）。请使用
+`getFrameRate()` 配合时间戳累加器调度，不要使用固定 60Hz 定时器。音频为立体声
+交错 S16 PCM，按 44.1 kHz 配置；FBNeo 的 libretro timing 在 59.18 fps、每帧
+745 采样下报告约 44,089 Hz，因此重采样时请使用
+`getAudioFormat().sampleRate` / `frame.audioSampleRate`。
 
 ### 即时存档与电池存档
 
 ```ts
-const state = core.saveState();   // Geolith GEO 状态，卡带模式约 200KB
+const state = core.saveState();   // FBNeo libretro 序列化数据
 core.loadState(state);
 
-const battery = core.getBatterySave(); // 75,776 字节 blob 或 null
+const battery = core.getBatterySave(); // 196,608 字节 blob 或 null
 if (battery) core.loadBatterySave(battery);
 ```
 
 电池 blob 布局固定为：
-`[NVRAM 64 KiB][MemoryCard 2 KiB][CartRAM 8 KiB]`（共 75,776 字节）。未包含
-存档区域之外的数据。无 ROM 加载时 `getBatterySave()` 返回 `null`；
-`loadBatterySave()` 要求长度精确为 75,776 字节。
+`[NVRAM 64 KiB][MemoryCard 128 KiB]`（共 196,608 字节）。无 ROM 加载时
+`getBatterySave()` 返回 `null`；`loadBatterySave()` 要求长度精确匹配。适配层
+以内存共享存储方式暴露 FBNeo 的内存卡。
 
-将 `node_modules/@nostplay/neo-core/wasm/neo.wasm` 复制到宿主的静态资源管线；需要
-ZIP 转换时同时复制 `node_modules/@nostplay/neo-core/wasm/lithogen.wasm`，或通过
-打包器暴露包导出 `@nostplay/neo-core/wasm/neo.wasm` 与
-`@nostplay/neo-core/wasm/lithogen.wasm`。转换器也可从子路径
-`@nostplay/neo-core/zip-converter` 导入。
+将 `node_modules/@nostplay/neo-core/wasm/neo.wasm` 复制到宿主的静态资源管线，或
+通过打包器暴露包导出 `@nostplay/neo-core/wasm/neo.wasm`。
 
 ## 自定义宿主
 
@@ -179,66 +140,47 @@ const core = new NeoCore({
 微信小游戏（`WXWebAssembly`）：
 
 ```ts
+import { createNeoWasmImports } from '@nostplay/neo-core';
+
 let memory: WebAssembly.Memory | null = null;
 const imports = createNeoWasmImports({ getMemory: () => memory });
 const result = await WXWebAssembly.instantiate('subpackages/neo/neo.wasm', imports);
 const instance = 'instance' in result ? result.instance : result;
 memory = instance.exports.memory as WebAssembly.Memory;
-
 const core = new NeoCore({ instantiate: async () => instance });
 ```
 
-微信小游戏中如需 ZIP 转换，可按同样方式实例化转换器并把实例传给
-`NeoZipConverter`：
-
-```ts
-import {
-  NeoZipConverter,
-  createLithogenWasmImports,
-} from '@nostplay/neo-core';
-
-const result = await WXWebAssembly.instantiate(
-  'subpackages/neo/lithogen.wasm',
-  createLithogenWasmImports(),
-);
-const instance = 'instance' in result ? result.instance : result;
-const zipConverter = new NeoZipConverter(instance);
-```
-
-`neo.wasm` 与 `lithogen.wasm` 均为独立、单线程的 WASM（`STANDALONE_WASM=1`、
-`FILESYSTEM=0`、无线程/SharedArrayBuffer）。两者均使用 WASM 内存增长：初始
-64 MiB，最大 1 GiB。`.neo` ROM 与 ZIP 输入常见为几十到几百 MB，并常驻 WASM
-线性内存，请在目标小游戏设备上确认可用内存。
+`neo.wasm` 是独立、单线程、软件渲染的 WASM（`STANDALONE_WASM=1`、
+`FILESYSTEM=0`、无线程/SharedArrayBuffer）。它使用 WASM 内存增长：初始 64 MiB，
+最大 1 GiB。WASM 约 7.4 MB；Neo Geo ROM ZIP 常见为几十 MB，解压后驻留 WASM
+线性内存，请在目标设备上确认可用内存。导入对象中包含未使用的
+Emscripten/plutosvg 异常桥接桩，正常模拟不会调用它们。
 
 ## API 契约
 
-- `loadRom` 接受 `.neo` ROM 字节与 BIOS zip；若在 `NeoCoreOptions` 中配置了
-  `zipConverter` 且传入 `options.setNames`，也接受 MAME `.zip` 字节并在加载前
-  转为 `.neo`。仅支持卡带模式（本 ABI 不暴露 Neo Geo CD）。
-- `NeoZipConverter` 提供 `convert(zip, setName)`、`convertFirst(zip, candidates)`
-  与 `getSupportedSetCount()`；`instantiateLithogenWasm`、
-  `createLithogenWasmImports`、`NeoZipConversionError`、`lithogenStatusName`
-  与 `isZipArchive` 用于自定义宿主和诊断。
+- `loadRom(romZip, biosZip, { setName })` 接受 Neo Geo MAME/FBNeo ROM 集 ZIP、
+  `neogeo.zip` 以及驱动 set 名；仅支持卡带模式（本 ABI 不暴露 Neo Geo CD）。
 - `runFrame` 同步推进一帧，接受 P1/P2 输入掩码。
-- `getFrameBuffer` 返回 `getVideoSize()`（304x224）尺寸的 RGBA8888 字节。
-- `getAudioSamples` 返回 44100Hz 的有符号 16 位交错立体声 PCM。
+- `getFrameBuffer` 返回 `getVideoSize()`（通常 304x224）尺寸的 RGBA8888 字节。
+- `getAudioSamples` 返回 `getAudioFormat().sampleRate` 的有符号 16 位交错立体
+  声 PCM。
 - 帧缓冲和音频视图在下次 `runFrame` 后失效。
 - `saveState` 和 `getBatterySave` 返回独立拷贝。
 - `loadState` 重置 JS 帧计数；错误映射为稳定的 `NeoCoreError.code`。
 - `getSystem()` 返回 `'aes' | 'mvs' | 'unknown'`。
-- `getFrameRate()` 返回 59.599484（AES）或 59.185606（MVS）。
+- `getFrameRate()` 返回 FBNeo 报告的帧率（约 59.18）。
 - `dispose` 幂等。
 
 ## 包结构
 
 ```text
-src/         TypeScript 运行时、ZIP 转换器与 WASM 适配层
-native/      C++ 适配层与 Emscripten 构建补丁
-third_party/ lithogen 封装、内存补丁、许可证与上游元数据
-wasm/        打包的 neo.wasm、lithogen.wasm 及其 SHA-256
+src/         TypeScript 运行时与 WASM 适配层
+native/      C++ libretro 宿主适配层（neo_wasm.cpp）
+third_party/ FBNeo 构建补丁（third_party/fbneo/）
+wasm/        打包的 neo.wasm 及其 SHA-256
 scripts/     构建、清理、包校验与源码归档工具
 test/        针对 dist/ 和 wasm/ 的 Node 测试套件
-licenses/    第三方许可证文本
+licenses/    内置组件的第三方许可证文本
 dist/        tsc 输出（自动生成，不提交）
 ```
 
@@ -249,13 +191,13 @@ dist/        tsc 输出（自动生成，不提交）
 ```bash
 pnpm --filter @nostplay/neo-core run test
 pnpm --filter @nostplay/neo-core run verify:package
-pnpm --filter @nostplay/neo-core run source:archive
+FBNEO_SOURCE_DIR=/path/to/fbneo \
+  pnpm --filter @nostplay/neo-core run source:archive
 pnpm --filter @nostplay/neo-core pack --dry-run
 pnpm --filter @nostplay/neo-core publish
 ```
 
 ## 许可证与源码
 
-见 `LICENSE`（Geolith，BSD-3-Clause）、`third_party/lithogen/LICENSE`
-（lithogen 转换器，BSD-3-Clause）、`NOTICE.md`、`THIRD_PARTY_NOTICES.md` 和
-`SOURCE.md`。
+见 `LICENSE`（FB Neo 非商业许可证及 MAME 条款）、`NOTICE.md`、
+`THIRD_PARTY_NOTICES.md`、`SOURCE.md` 和 `licenses/`。

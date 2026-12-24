@@ -1,7 +1,7 @@
 {
   "name": "@nostplay/neo-core",
-  "version": "1.0.1",
-  "description": "Host-agnostic Geolith WebAssembly runtime for Neo Geo AES/MVS emulation.",
+  "version": "2.0.0",
+  "description": "Host-agnostic FinalBurn Neo (FBNeo) WebAssembly runtime for Neo Geo AES/MVS ZIP ROM emulation.",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -12,13 +12,7 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./zip-converter": {
-      "types": "./dist/zip-converter.d.ts",
-      "import": "./dist/zip-converter.js",
-      "default": "./dist/zip-converter.js"
-    },
     "./wasm/neo.wasm": "./wasm/neo.wasm",
-    "./wasm/lithogen.wasm": "./wasm/lithogen.wasm",
     "./package.json": "./package.json"
   },
   "files": [
@@ -58,7 +52,8 @@
     "neo-geo",
     "aes",
     "mvs",
-    "geolith",
+    "fbneo",
+    "finalburn-neo",
     "webassembly",
     "wasm",
     "emulator",
@@ -67,7 +62,7 @@
     "browser"
   ],
   "author": "NostPlay contributors",
-  "license": "BSD-3-Clause AND MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "devDependencies": {
     "typescript": "^5.1.6"
   },
