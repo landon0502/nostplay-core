@@ -15,7 +15,7 @@
 | [`@nostplay/nds-core`](packages/nds-core/README.md) | melonDS (NDS) | [melonDS](https://github.com/melonDS-emu/melonDS) @ `b86390e` (1.1) | `GPL-3.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-3-Clause AND BSD-2-Clause AND Unlicense` | 1.0.0 |
 | [`@nostplay/ngp-core`](packages/ngp-core/README.md) | Beetle NGP (Neo Geo Pocket / Color) | [beetle-ngp-libretro](https://github.com/libretro/beetle-ngp-libretro) @ `a50d5ac` | `GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT` | 1.0.0 |
 | [`@nostplay/neo-core`](packages/neo-core/README.md) | FinalBurn Neo (Neo Geo AES / MVS) | [fbneo](https://github.com/libretro/fbneo) @ `88e7f4a` | FB Neo License (non-commercial, with MAME terms) | 1.0.2 |
-| [`@nostplay/sfc-core`](packages/sfc-core/README.md) | Snes9x (SNES) | [snes9x](https://github.com/libretro/snes9x) @ `af870e0` | Snes9x 许可证（仅非商业/个人使用） | 1.0.0 |
+| [`@nostplay/sfc-core`](packages/sfc-core/README.md) | PocketSNES (SNES) | [snes9x2002](https://github.com/libretro/snes9x2002) @ `42779d0` | Snes9x 许可证（仅非商业/个人使用） | 1.0.1 |
 
 新核心沿用相同结构和命名（`@nostplay/<platform>-core`），作为独立 workspace
 包放在 `packages/` 下。
@@ -35,11 +35,12 @@ packages/
   nds-core/           melonDS WASM 运行时（NDS）
   ngp-core/           Beetle NGP WASM 运行时（Neo Geo Pocket / Color）
   neo-core/           FinalBurn Neo（FBNeo）WASM 运行时（Neo Geo AES / MVS）
-  sfc-core/          Snes9x WASM 运行时（SNES）
+  sfc-core/          PocketSNES（snes9x2002）WASM 运行时（SNES）
     src/              TypeScript 运行时（核心不依赖 Cocos / 微信 / DOM / Node）
     native/           C++ WASM 适配层
     wasm/             打包的二进制与 SHA-256
     scripts/          构建、清理、校验与源码归档脚本
+    third_party/      应用到固定上游源码的本地补丁
     test/             node:test 测试套件（针对 dist/ 和 wasm/）
 pnpm-workspace.yaml   workspace 成员与目录设置
 package.json          根工程：仅编排脚本，不发布

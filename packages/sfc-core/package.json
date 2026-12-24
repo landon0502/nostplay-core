@@ -1,7 +1,7 @@
 {
   "name": "@nostplay/sfc-core",
   "version": "1.0.1",
-  "description": "Host-agnostic Snes9x WebAssembly runtime for Super Nintendo emulation.",
+  "description": "Host-agnostic PocketSNES (snes9x2002) WebAssembly runtime for Super Nintendo emulation.",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -22,6 +22,7 @@
     "scripts",
     "test",
     "wasm",
+    "third_party",
     "README.md",
     "README.zh-CN.md",
     "CHANGELOG.md",
@@ -49,6 +50,8 @@
   "keywords": [
     "snes",
     "super-nintendo",
+    "pocketsnes",
+    "snes9x2002",
     "snes9x",
     "webassembly",
     "wasm",

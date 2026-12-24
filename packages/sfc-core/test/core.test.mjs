@@ -43,13 +43,13 @@ function makeSnesRom({ pal = false, sramSize = 0x03 } = {}) {
   return rom;
 }
 
-test('exports metadata and Snes9x ABI', async () => {
+test('exports metadata and PocketSNES ABI', async () => {
   assert.equal(SNES_CHEAT_ABI_VERSION, 1);
   assert.equal(SNES_CHEAT_ENTRY_LIMIT, 256);
   assert.equal(SNES_DEFAULT_WIDTH, 256);
   assert.equal(SNES_DEFAULT_HEIGHT, 224);
-  assert.equal(SNES_MAX_WIDTH, 1024);
-  assert.equal(SNES_MAX_HEIGHT, 478);
+  assert.equal(SNES_MAX_WIDTH, 256);
+  assert.equal(SNES_MAX_HEIGHT, 239);
   assert.equal(SNES_REGION.NTSC, 1);
   const instance = await instantiateSnesWasm(wasmBytes);
   for (const name of [
@@ -86,7 +86,7 @@ test('runs a LoROM, outputs RGBA/audio and round-trips state, SRAM and cheats', 
     assert.equal(core.getFrameBuffer().byteLength, 256 * 224 * 4);
     assert.ok(core.getAudioSamples().length > 0);
     assert.equal(frame.audioFrameCount, core.getAudioSamples().length / 2);
-    assert.ok(Math.abs(core.getFrameRate() - 60.0988) < 0.01);
+    assert.ok(Math.abs(core.getFrameRate() - 59.9227) < 0.01);
     assert.equal(core.runFrame(0).frameNumber, frame.frameNumber + 1);
 
     const state = core.saveState();
@@ -107,6 +107,10 @@ test('runs a LoROM, outputs RGBA/audio and round-trips state, SRAM and cheats', 
       (error) => error instanceof SnesCoreError && error.code === 'BATTERY_RESTORE_FAILED',
     );
     assert.equal(core.getRtcSave(), null);
+    assert.throws(
+      () => core.loadRtcSave(new Uint8Array(20)),
+      (error) => error instanceof SnesCoreError && error.code === 'RTC_RESTORE_FAILED',
+    );
 
     core.applyCheats([
       { code: '7E0010=99', enabled: true },
@@ -135,7 +139,7 @@ test('detects PAL region and reports the PAL frame rate', async () => {
     await core.initialize();
     core.loadRom(makeSnesRom({ pal: true }));
     assert.equal(core.getRegion(), 'pal');
-    assert.ok(Math.abs(core.getFrameRate() - 50.007) < 0.05);
+    assert.ok(Math.abs(core.getFrameRate() - 50.3197) < 0.01);
     assert.equal(core.runFrame(0).region, 'pal');
   } finally {
     core.dispose();

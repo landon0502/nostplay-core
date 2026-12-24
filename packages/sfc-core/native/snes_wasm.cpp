@@ -1,5 +1,6 @@
-// Minimal WASM host ABI for Snes9x (Super Nintendo Entertainment System).
-// Reuses the upstream libretro core glue via callbacks; no DOM, filesystem,
+// Minimal WASM host ABI for PocketSNES (libretro snes9x2002), a lightweight
+// Snes9x 1.39 port for Super Nintendo Entertainment System emulation.
+// Reuses the upstream libretro glue via callbacks; no DOM, filesystem,
 // threads, or external BIOS are required. Video is converted to RGBA8888.
 
 #include <stdint.h>
@@ -14,10 +15,12 @@
 
 #include <libretro.h>
 
+extern "C" {
 #include "snes9x.h"
 #include "memmap.h"
-#include "apu/apu.h"
+#include "apu.h"
 #include "cheats.h"
+}
 
 extern "C" {
 void retro_set_environment(retro_environment_t cb);
@@ -41,6 +44,8 @@ void* retro_get_memory_data(unsigned type);
 size_t retro_get_memory_size(unsigned type);
 void retro_cheat_reset(void);
 void retro_cheat_set(unsigned index, bool enabled, const char* codeline);
+
+extern SCheatData Cheat;
 }
 
 extern "C" {
@@ -71,15 +76,17 @@ enum SnesWasmRegion {
 
 namespace {
 
-// Snes9x 4x Mode 7 hires buffer; cropped default output is 256x224.
-constexpr unsigned kMaxWidth = 1024;
-constexpr unsigned kMaxHeight = 478;
+// PocketSNES renders 256 pixels wide and 224 lines (or 239 with overscan);
+// the libretro glue keeps Settings.SupportHiRes disabled.
+constexpr unsigned kMaxWidth = 256;
+constexpr unsigned kMaxHeight = 239;
 constexpr size_t kFrameBytes = static_cast<size_t>(kMaxWidth) * kMaxHeight * 4;
 constexpr size_t kMaxRomBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxStateBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxBatteryBytes = 256u * 1024u;
 constexpr size_t kMaxRtcBytes = 64;
 constexpr uint32_t kAudioChannels = 2;
+constexpr uint32_t kAudioSampleRate = 32040;
 constexpr uint32_t kCheatAbiVersion = 1;
 constexpr size_t kMaxCheatEntries = 256;
 
@@ -246,6 +253,9 @@ void registerCallbacks() {
 
 void unloadGame() {
   if (gState.coreReady) {
+    // PocketSNES keeps its cheat list in globals across retro_deinit calls;
+    // clear it while the previous game's memory map is still valid.
+    S9xDeleteCheats();
     retro_unload_game();
     retro_deinit();
     gState.coreReady = false;
@@ -268,9 +278,43 @@ uint32_t regionCode() {
 }
 
 struct CheatSpec {
-  std::string code;
+  uint32_t address;
+  uint8_t byte;
   bool enabled;
 };
+
+bool isHexChar(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/** Strip whitespace and AR separators (`=`, `:`) for Pro Action Replay codes. */
+std::string normalizeActionReplay(const std::string& code) {
+  std::string normalized;
+  for (char c : code) {
+    if (c == ' ' || c == '\t' || c == '=' || c == ':') continue;
+    normalized.push_back(c);
+  }
+  return normalized;
+}
+
+bool parseCheatCode(const std::string& raw, uint32_t* address, uint8_t* byte) {
+  std::string trimmed;
+  for (char c : raw) {
+    if (c == ' ' || c == '\t') continue;
+    trimmed.push_back(c);
+  }
+  if (trimmed.empty()) return false;
+
+  const std::string ar = normalizeActionReplay(trimmed);
+  if (ar.size() == 8 && std::all_of(ar.begin(), ar.end(), isHexChar)) {
+    const uint32_t data = static_cast<uint32_t>(strtoul(ar.c_str(), nullptr, 16));
+    *address = data >> 8;
+    *byte = static_cast<uint8_t>(data & 0xff);
+    return true;
+  }
+
+  return S9xGameGenieToRaw(trimmed.c_str(), address, byte) == nullptr;
+}
 
 bool parseCheatEntries(const uint8_t* data, size_t length, std::vector<CheatSpec>* out) {
   size_t offset = 0;
@@ -284,11 +328,23 @@ bool parseCheatEntries(const uint8_t* data, size_t length, std::vector<CheatSpec
     if (lineLength == 0 || lineLength > length - offset) return false;
     std::string code(reinterpret_cast<const char*>(data + offset), lineLength);
     if (code.find('\0') != std::string::npos) return false;
-    if (S9xCheatValidate(code).empty()) return false;
-    out->push_back({code, enabled != 0});
     offset += lineLength;
+
+    // Snes9x cheat strings may combine multiple codes with `+`.
+    size_t start = 0;
+    while (start <= code.size()) {
+      const size_t plus = code.find('+', start);
+      const size_t end = plus == std::string::npos ? code.size() : plus;
+      const std::string part = code.substr(start, end - start);
+      uint32_t address = 0;
+      uint8_t byte = 0;
+      if (!parseCheatCode(part, &address, &byte)) return false;
+      out->push_back({address, byte, enabled != 0});
+      if (plus == std::string::npos) break;
+      start = plus + 1;
+    }
   }
-  return !out->empty();
+  return !out->empty() && out->size() <= MAX_CHEATS;
 }
 
 }  // namespace
@@ -389,7 +445,7 @@ uint32_t snes_wasm_audio_len(void) {
 
 uint32_t snes_wasm_audio_sample_rate(void) {
   if (!gState.initialized) return 0;
-  return static_cast<uint32_t>(S9xGetAudioSampleRate());
+  return kAudioSampleRate;
 }
 
 uint32_t snes_wasm_audio_channels(void) { return kAudioChannels; }
@@ -401,10 +457,10 @@ int snes_wasm_region(void) {
 
 uint32_t snes_wasm_frame_rate_micro(void) {
   if (!gState.initialized) return 0;
-  const double fps = retro_get_region() == RETRO_REGION_PAL
-      ? 21281370.0 / 425568.0
-      : 21477272.0 / 357366.0;
-  return static_cast<uint32_t>(std::llround(fps * 1000000.0));
+  struct retro_system_av_info info;
+  memset(&info, 0, sizeof(info));
+  retro_get_system_av_info(&info);
+  return static_cast<uint32_t>(std::llround(info.timing.fps * 1000000.0));
 }
 
 int snes_wasm_capture_state(void) {
@@ -510,18 +566,19 @@ int snes_wasm_cheats_apply(const uint8_t* data, size_t length) {
   if (!parseCheatEntries(data, length, &entries)) return SNES_WASM_ERR_CHEAT_APPLY_FAILED;
   S9xDeleteCheats();
   for (const CheatSpec& entry : entries) {
-    const int index = S9xAddCheatGroup("nostplay", entry.code);
-    if (index < 0) {
+    const uint32 before = Cheat.num_cheats;
+    S9xAddCheat(TRUE, TRUE, entry.address, entry.byte);
+    if (Cheat.num_cheats != before + 1) {
       S9xDeleteCheats();
       return SNES_WASM_ERR_CHEAT_APPLY_FAILED;
     }
     if (entry.enabled) {
-      S9xEnableCheatGroup(static_cast<uint32_t>(index));
+      S9xEnableCheat(before);
     } else {
-      S9xDisableCheatGroup(static_cast<uint32_t>(index));
+      S9xDisableCheat(before);
     }
   }
-  S9xCheatsEnable();
+  S9xApplyCheats();
   return SNES_WASM_OK;
 }
 

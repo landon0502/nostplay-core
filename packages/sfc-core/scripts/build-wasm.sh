@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Module responsibility: build an in-memory ROM WASM from pinned Snes9x sources and emit a verifiable artifact.
+# Module responsibility: build an in-memory ROM WASM from pinned PocketSNES
+# (libretro snes9x2002) sources and emit a verifiable artifact.
 PACKAGE="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="${SNES_SOURCE_DIR:-}"
+SRC="${SNES9X2002_SOURCE_DIR:-${SNES_SOURCE_DIR:-}}"
 OUT="$PACKAGE/wasm"
-BUILD="${SNES_BUILD_DIR:-$PACKAGE/temp/snes-wasm-build}"
+BUILD="${SNES9X2002_BUILD_DIR:-$PACKAGE/temp/snes-wasm-build}"
 EMSDK_DIR="${EMSDK_DIR:-/private/tmp/emsdk}"
 EXPECTED_COMMIT="$(tr -d '[:space:]' < "$PACKAGE/UPSTREAM_COMMIT.txt")"
 
 if [[ -z "$SRC" ]]; then
-  echo "SNES_SOURCE_DIR is required." >&2
+  echo "SNES9X2002_SOURCE_DIR is required." >&2
   echo "Use a full checkout at commit $EXPECTED_COMMIT." >&2
   exit 2
 fi
-if [[ ! -f "$SRC/libretro/libretro.cpp" || ! -f "$SRC/memmap.cpp" ]]; then
-  echo "Snes9x source not found: $SRC" >&2
+if [[ ! -f "$SRC/libretro/libretro.c" || ! -f "$SRC/src/memmap.c" ]]; then
+  echo "snes9x2002 source not found: $SRC" >&2
   exit 2
 fi
 if [[ ! -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
@@ -27,11 +28,11 @@ fi
 if [[ -e "$SRC/.git" ]] && git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
   ACTUAL_COMMIT="$(git -C "$SRC" rev-parse HEAD)"
   if [[ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]]; then
-    echo "Snes9x source commit mismatch: expected $EXPECTED_COMMIT, got $ACTUAL_COMMIT" >&2
+    echo "snes9x2002 source commit mismatch: expected $EXPECTED_COMMIT, got $ACTUAL_COMMIT" >&2
     exit 2
   fi
   if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]]; then
-    echo "Snes9x source has tracked local changes; use a clean checkout." >&2
+    echo "snes9x2002 source has tracked local changes; use a clean checkout." >&2
     exit 2
   fi
 else
@@ -40,107 +41,91 @@ fi
 
 # shellcheck disable=SC1091
 source "$EMSDK_DIR/emsdk_env.sh" >/dev/null
+command -v emcc >/dev/null || { echo "emcc not on PATH" >&2; exit 2; }
 command -v em++ >/dev/null || { echo "em++ not on PATH" >&2; exit 2; }
+
+# Stage a clean tree at the pinned revision and apply local compatibility fixes.
+# The upstream checkout is never modified.
+STAGE="$BUILD/src"
+PATCH="$PACKAGE/third_party/snes9x2002/pocket-snes-wasm.patch"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+  git -C "$SRC" archive --format=tar HEAD | tar -xf - -C "$STAGE"
+else
+  (cd "$SRC" && tar --exclude=.git -cf - .) | tar -xf - -C "$STAGE"
+fi
+if [[ -f "$PATCH" ]]; then
+  echo "Applying local snes9x2002 patch"
+  patch -p1 -d "$STAGE" < "$PATCH"
+fi
 
 FLAGS=(
   -O3 -DNDEBUG
   -flto
   -ffunction-sections -fdata-sections
-  -D__LIBRETRO__ -DALLOW_CPU_OVERCLOCK -DSKIP_STDIO_REDEFINES
-  -DRETRO_ATOMIC_FORCE_VOLATILE
-  -fno-strict-aliasing -fno-exceptions -fno-rtti
-  -I"$SRC"
-  -I"$SRC/libretro"
-  -I"$SRC/libretro/libretro-common/include"
-  -I"$SRC/apu"
-  -I"$SRC/apu/bapu"
-  -I"$SRC/filter"
+  -DHAVE_STRINGS_H -DHAVE_STDINT_H -DHAVE_INTTYPES_H
+  -D__LIBRETRO__ -DUSE_SA1 -D__OLD_RASTER_FX__ -DLAGFIX
+  -fomit-frame-pointer -fno-strict-aliasing
+  -I"$STAGE"
+  -I"$STAGE/libretro"
+  -I"$STAGE/libretro/libretro-common/include"
+  -I"$STAGE/src"
 )
 
 C=(
-  c4emu.c
-  msu1.c
-  zipfile.c
-  srtc.c
-  obc1.c
-  bsflash.c
-  tile.c
-  bsx.c
-  spc7110.c
-  fxemu.c
-  sdd1.c
-  seta.c
-  sa1hw.c
-  dsp.c
-  filter/snes_ntsc.c
-  libretro/libretro-common/compat/compat_posix_string.c
-  libretro/libretro-common/compat/compat_strcasestr.c
-  libretro/libretro-common/compat/compat_snprintf.c
-  libretro/libretro-common/compat/compat_strl.c
-  libretro/libretro-common/compat/fopen_utf8.c
-  libretro/libretro-common/encodings/encoding_utf.c
-  libretro/libretro-common/encodings/encoding_crc32.c
-  libretro/libretro-common/encodings/encoding_deflate.c
-  libretro/libretro-common/features/features_cpu.c
-  libretro/libretro-common/file/file_path.c
-  libretro/libretro-common/file/file_path_io.c
-  libretro/libretro-common/streams/file_stream.c
-  libretro/libretro-common/streams/file_stream_transforms.c
-  libretro/libretro-common/string/rstrtod.c
-  libretro/libretro-common/string/stdstring.c
-  libretro/libretro-common/time/rtime.c
-  libretro/libretro-common/vfs/vfs_implementation.c
-  libretro/libretro-common/vfs/vfs_hybrid.c
-  libretro/libretro-common/file/retro_dirent.c
-)
-
-CPP=(
-  apu/apu.cpp
-  apu/bapu/dsp/sdsp.cpp
-  apu/bapu/smp/smp.cpp
-  apu/bapu/smp/smp_state.cpp
-  cheats2.cpp
-  clip.cpp
-  controls.cpp
-  cpu.cpp
-  cpuexec.cpp
-  cpuops.cpp
-  crosshairs.cpp
-  dma.cpp
-  gfx.cpp
-  globals.cpp
-  loadzip.cpp
-  memmap.cpp
-  ppu.cpp
-  sa1.cpp
-  sa1cpu.cpp
-  snapshot.cpp
-  sha256.cpp
-  bml.cpp
-  fscompat.cpp
-  libretro/libretro.cpp
+  src/apu.c
+  src/apuaux.c
+  src/c4.c
+  src/c4emu.c
+  src/cheats.c
+  src/cheats2.c
+  src/clip.c
+  src/data.c
+  src/dsp1.c
+  src/fxemu.c
+  src/fxinst.c
+  src/globals.c
+  src/dma.c
+  src/memmap.c
+  src/cpu.c
+  src/cpuexec.c
+  src/cpuops.c
+  src/sa1.c
+  src/sa1cpu.c
+  src/sdd1.c
+  src/sdd1emu.c
+  src/snapshot.c
+  src/soundux.c
+  src/spc700.c
+  src/srtc.c
+  src/ppu_.c
+  src/gfx.c
+  src/tile.c
+  libretro/libretro.c
+  libretro/libretro-common/streams/memory_stream.c
 )
 
 mkdir -p "$BUILD/obj" "$OUT"
 
 compile_one() {
-  local compiler="$1" std="$2" file="$3"
+  local file="$1"
   local obj="$BUILD/obj/${file//\//_}.o"
-  if [[ -f "$obj" && "$obj" -nt "$SRC/$file" && "$obj" -nt "$PACKAGE/native/snes_wasm.cpp" ]]; then
+  if [[ -f "$obj" && "$obj" -nt "$STAGE/$file" && "$obj" -nt "$PACKAGE/native/snes_wasm.cpp" ]]; then
     return
   fi
   echo "Compiling $file"
-  "$compiler" "${FLAGS[@]}" -std="$std" -Wno-unused-parameter -Wno-missing-field-initializers -c "$SRC/$file" -o "$obj"
+  emcc "${FLAGS[@]}" -std=gnu11 \
+    -Wno-unused-parameter -Wno-parentheses -Wno-write-strings -Wno-comment \
+    -c "$STAGE/$file" -o "$obj"
 }
 
 for f in "${C[@]}"; do
-  compile_one emcc gnu11 "$f"
-done
-for f in "${CPP[@]}"; do
-  compile_one em++ gnu++11 "$f"
+  compile_one "$f"
 done
 
-em++ "${FLAGS[@]}" -std=gnu++11 -Wno-unused-parameter -Wno-missing-field-initializers \
+em++ "${FLAGS[@]}" -fno-exceptions -fno-rtti -std=gnu++11 \
+  -Wno-unused-parameter -Wno-missing-field-initializers \
   -c "$PACKAGE/native/snes_wasm.cpp" -o "$BUILD/obj/snes_wasm.o"
 emar rcs "$BUILD/libsnes.a" "$BUILD"/obj/*.o
 

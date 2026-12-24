@@ -1,16 +1,17 @@
 # @nostplay/sfc-core
 
-A host-agnostic Snes9x WebAssembly runtime for Super Nintendo Entertainment
-System emulation. The package does not import Cocos, WeChat, DOM, or Node APIs
-in its runtime core. The host injects a WASM instance factory and decides how
-to load, render, and play audio.
+A host-agnostic PocketSNES (libretro snes9x2002) WebAssembly runtime for Super
+Nintendo Entertainment System emulation, optimized for low-power devices such
+as mini-game runtimes. The package does not import Cocos, WeChat, DOM, or Node
+APIs in its runtime core. The host injects a WASM instance factory and decides
+how to load, render, and play audio.
 
 [Chinese](README.zh-CN.md)
 
-> This is an independent package derived from Snes9x, not an official Snes9x
-> release. Snes9x is distributed under the **Snes9x license**, which permits
-> non-commercial use and personal use only; commercial use requires permission
-> from the Snes9x copyright holders. Bundled `snes_ntsc` is LGPL-2.1 and
+> This is an independent package derived from PocketSNES (Snes9x 2002), not
+> an official Snes9x or PocketSNES release. Snes9x is distributed under the
+> **Snes9x license**, which permits non-commercial use and personal use only;
+> commercial use requires permission from the Snes9x copyright holders.
 > `libretro-common` is MIT. Review `NOTICE.md`, `SOURCE.md` and
 > `THIRD_PARTY_NOTICES.md` before redistribution.
 
@@ -57,8 +58,8 @@ core.loadRom(romBytes); // in-memory .sfc / .smc
 const frame = core.runFrame(SNES_INPUT.A | SNES_INPUT.X);
 console.log(
   frame.region,            // 'ntsc' | 'pal'
-  frame.width,             // normally 256, hi-res may be larger
-  frame.height,            // normally 224
+  frame.width,             // 256
+  frame.height,            // 224, or 239 with overscan
   frame.audioSampleRate,   // 32040
   frame.audioFrameCount,
 );
@@ -79,17 +80,17 @@ independent 12-button mask.
 
 ### Video and audio
 
-The default cropped output is `256 x 224` RGBA8888. Some games use overscan or
-hi-res/interlaced modes, so read `frame.width`/`frame.height` every frame and
-recreate host textures when they change (maximum supported size is
-`1024 x 478`). Audio is 32040 Hz stereo S16 PCM; pass the reported
-`audioSampleRate` to the host audio pipeline.
+PocketSNES outputs `256 x 224` RGBA8888 by default, or `256 x 239` when a game
+enables overscan. Read `frame.width`/`frame.height` every frame and recreate
+host textures when they change (maximum supported size is `256 x 239`). Audio
+is 32040 Hz stereo S16 PCM; pass the reported `audioSampleRate` to the host
+audio pipeline.
 
 ### Region and frame rate
 
-Snes9x detects NTSC or PAL from the ROM header. NTSC runs at about 60.0988 fps
-and PAL at about 50.007 fps. Use `getRegion()` and `getFrameRate()` with a
-timestamp accumulator rather than a fixed 60 Hz timer.
+PocketSNES detects NTSC or PAL from the ROM header. NTSC runs at about
+59.9227 fps and PAL at about 50.3197 fps. Use `getRegion()` and
+`getFrameRate()` with a timestamp accumulator rather than a fixed 60 Hz timer.
 
 ### BIOS
 
@@ -106,13 +107,14 @@ core.loadState(state);
 const battery = core.getBatterySave(); // SRAM bytes or null
 if (battery) core.loadBatterySave(battery); // exact length required
 
-const rtc = core.getRtcSave();         // 20-byte RTC state or null
+const rtc = core.getRtcSave();         // null with the PocketSNES core
 if (rtc) core.loadRtcSave(rtc);
 ```
 
-SRAM size is determined by the ROM header and capped at 128KB. `getRtcSave()`
-returns `null` for games without S-RTC/SPC7110 RTC; `loadRtcSave()` requires
-the exact current size.
+SRAM size is determined by the ROM header and capped at 128KB. PocketSNES's
+libretro glue does not expose RTC battery memory, so `getRtcSave()` returns
+`null` and `loadRtcSave()` throws `RTC_RESTORE_FAILED`. S-RTC state is still
+carried inside `saveState()` snapshots.
 
 ### Cheats
 
@@ -130,9 +132,11 @@ if (core.supportsCheats()) {
 ```
 
 - `SnesCheatEntry.code`: one code per entry; multiple codes may be joined with
-  `+`. Every entry is validated with `S9xCheatValidate` before the active list
-  is touched.
-- At most `SNES_CHEAT_ENTRY_LIMIT` (256) entries per call.
+  `+`. Every entry is validated with `S9xProActionReplayToRaw` /
+  `S9xGameGenieToRaw` before the active list is touched.
+- At most `SNES_CHEAT_ENTRY_LIMIT` (256) entries per call; PocketSNES accepts
+  at most 75 native cheat codes in total, so larger calls fail with
+  `CHEAT_APPLY_FAILED`.
 - `applyCheats([])` and `clearCheats()` clear the list; loading another ROM or
   disposing clears native cheats.
 
@@ -169,10 +173,10 @@ const core = new SnesCore({ instantiate: async () => instance });
 
 `snes.wasm` is a standalone, single-threaded, fixed-memory WASM
 (`STANDALONE_WASM=1`, `FILESYSTEM=0`, no threads/SharedArrayBuffer, 64 MiB
-initial memory, about 2.8 MiB binary). It contains the standard Snes9x special
-chip support (SuperFX, SA-1, DSP-1~4, CX4, S-DD1, SPC7110, ST010/011, OBC1,
-S-RTC). SuperFX/SA-1 titles are the heaviest workloads; test them on target
-mini-game devices.
+initial memory, about 659 KiB binary). It contains the PocketSNES special chip
+support (SuperFX, SA-1, DSP-1~4, CX4, S-DD1, S-RTC). SPC7110, OBC1, ST010/011,
+MSU-1, BS-X and Sufami Turbo are not supported by this core. SuperFX/SA-1
+titles are the heaviest workloads; test them on target mini-game devices.
 
 ## API contract
 
@@ -180,7 +184,7 @@ mini-game devices.
   headers are stripped by the core.
 - `runFrame` synchronously advances one frame and accepts P1/P2 input masks.
 - `getFrameBuffer` returns RGBA8888 bytes at `getVideoSize()`; dimensions are
-  dynamic per frame.
+  dynamic per frame (`256x224` or `256x239`).
 - `getAudioSamples` returns signed 16-bit interleaved stereo PCM at
   `getAudioFormat().sampleRate` (32040 Hz).
 - Frame and audio views are invalidated by the next `runFrame`.
@@ -196,11 +200,12 @@ mini-game devices.
 
 ```text
 src/         TypeScript runtime and WASM adapter
-native/      C++ adapter linked against Snes9x
+native/      C++ adapter linked against PocketSNES (snes9x2002)
 wasm/        Packaged snes.wasm and its SHA-256
 scripts/     Build, clean, package verification, source archive tooling
+third_party/ Local compatibility patch applied to the pinned snes9x2002 tree
 test/        Node test runner suite against dist/ and wasm/
-licenses/    Third-party license texts (snes_ntsc, libretro-common)
+licenses/    Third-party license texts (libretro-common)
 dist/        tsc output (generated, not committed)
 ```
 
@@ -211,7 +216,7 @@ From the workspace root, after `pnpm install`:
 ```bash
 pnpm --filter @nostplay/sfc-core run test
 pnpm --filter @nostplay/sfc-core run verify:package
-SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/sfc-core run source:archive
+SNES9X2002_SOURCE_DIR=/path/to/snes9x2002 pnpm --filter @nostplay/sfc-core run source:archive
 pnpm --filter @nostplay/sfc-core pack --dry-run
 pnpm --filter @nostplay/sfc-core publish
 ```

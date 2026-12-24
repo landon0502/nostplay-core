@@ -1,5 +1,26 @@
 # @nostplay/sfc-core
 
+## Unreleased
+
+### Patch Changes
+
+- Switch the WebAssembly core from Snes9x to PocketSNES (`libretro/snes9x2002`,
+  a Snes9x 1.39 port optimized for low-power devices). In local Node
+  benchmarks the new core is roughly 2x faster on typical 2D titles, with
+  similar speed on SuperFX titles.
+- Add local compatibility fixes for snes9x2002: support 7/8 MiB ROMs
+  (`MAX_ROM_SIZE` 12 MiB), standard PAL region detection, and ExHiROM mapping
+  (e.g. Fire Emblem 4).
+- Update NTSC/PAL frame-rate constants and reporting to the snes9x2002 timing
+  (about 59.9227 fps / 50.3197 fps).
+- Cheat ABI v1 now validates Pro Action Replay and Game Genie codes with the
+  snes9x2002 converters and uses the native `S9xAddCheat` list (75 codes
+  maximum).
+- RTC battery queries return `null` because snes9x2002's libretro glue does
+  not expose `RETRO_MEMORY_RTC`; S-RTC state is still included in snapshots.
+- Reduced packaged WASM size to about 659 KiB and removed the unused
+  `snes_ntsc` license file.
+
 ## 1.0.1
 
 ### Patch Changes

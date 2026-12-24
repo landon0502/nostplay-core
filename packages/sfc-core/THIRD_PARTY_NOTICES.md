@@ -1,26 +1,20 @@
 # Third-Party Notices
 
-## Snes9x
+## PocketSNES (Snes9x 2002)
 
-- Project: Snes9x (libretro port)
-- Source: <https://github.com/libretro/snes9x>
-- Commit: `af870e0e46e02c64818d02db221040cc06d4aafc`
+- Project: PocketSNES / snes9x2002 (libretro port)
+- Source: <https://github.com/libretro/snes9x2002>
+- Commit: `42779d0fae5da7cb66a5fef21f504a079078d91a`
 - License: Snes9x license (non-commercial, personal use only)
-- Copyright: Gary Henderson, Jerremy Koot, Matthew Kendora, Peter Bortas,
-  Joel Yliluoma, John Weidman, funkyass, Kris Bleakley, Brad Jorsch, Nach,
-  zones, nitsuja, BearOso, OV2, qwertymodo, Hans-Kristian Arntzen,
-  Daniel De Matteis and other Snes9x contributors
+- Copyright: Gary Henderson, Jerremy Koot, Ivar, zsKnight, _Demo_, Daniel De
+  Matteis and other Snes9x / PocketSNES contributors
 - Included text: `LICENSE`
-
-## snes_ntsc
-
-- Source: `filter/` in the pinned Snes9x tree
-- License: GNU LGPL 2.1 (`LGPL-2.1`)
-- Included text: `licenses/snes_ntsc-LGPL-2.1.txt`
+- Local changes: `third_party/snes9x2002/pocket-snes-wasm.patch`
 
 ## libretro-common
 
-- Source: `libretro/libretro-common/` in the pinned Snes9x tree
+- Source: `libretro/libretro-common/` in the pinned snes9x2002 tree
+  (`streams/memory_stream.c` and headers used by the core)
 - License: MIT
 - Copyright: The RetroArch team and contributors
 - Included text: `licenses/libretro-common-MIT.txt`

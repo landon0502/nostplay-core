@@ -1,0 +1,189 @@
+--- a/src/memmap.h	2026-12-24 21:45:54
++++ b/src/memmap.h	2026-12-24 21:52:06
+@@ -122,7 +122,7 @@
+    MAP_NONE, MAP_DEBUG, MAP_C4, MAP_BWRAM, MAP_BWRAM_BITMAP,
+    MAP_BWRAM_BITMAP2, MAP_SA1RAM, MAP_LAST
+ };
+-enum { MAX_ROM_SIZE = 0x600000 };
++enum { MAX_ROM_SIZE = 0xC00000 };
+ typedef struct
+ {
+ 
+--- a/src/memmap.c	2026-12-24 21:45:54
++++ b/src/memmap.c	2026-12-24 21:52:06
+@@ -60,6 +60,7 @@
+ extern FxInit_s SuperFX;
+ 
+ static uint8 bytes0x2000 [0x2000];
++static bool8 s_ExHiROM = FALSE;
+ 
+ extern bool8  ROMAPUEnabled;
+ 
+@@ -112,6 +113,32 @@
+     return (score);
+ }
+ 
++static int ScoreHiROMEx (uint32 offset)
++{
++    int score = 0;
++    int o = 0xff00 + offset;
++
++    if ((Memory.ROM [o + 0xdc] + (Memory.ROM [o + 0xdd] << 8) +
++	 Memory.ROM [o + 0xde] + (Memory.ROM [o + 0xdf] << 8)) == 0xffff)
++	score += 2;
++    if (Memory.ROM [o + 0xda] == 0x33)
++	score += 2;
++    if ((Memory.ROM [o + 0xd5] & 0xf) < 4)
++	score += 2;
++    if (!(Memory.ROM [o + 0xfd] & 0x80))
++	score -= 4;
++    if (Memory.CalculatedSize > 1024 * 1024 * 3)
++	score += 4;
++    if (ImplausibleSize (Memory.ROM [o + 0xd7]))
++	score -= 1;
++    if (!AllASCII (&Memory.ROM [o + 0xb0], 6))
++	score -= 1;
++    if (!AllASCII (&Memory.ROM [o + 0xc0], ROM_NAME_LEN - 1))
++	score -= 1;
++
++    return (score);
++}
++
+ static int ScoreLoROM (bool8_32 skip_header)
+ {
+     int score = 0;
+@@ -653,6 +680,10 @@
+    uint32 sum2 = 0;
+ 
+    int i;
++   uint8 *header = Memory.ROM;
++   bool8 swapExHiROM = FALSE;
++
++   s_ExHiROM = FALSE;
+ 
+    SuperFX.nRomBanks = Memory.CalculatedSize >> 15;
+    Settings.MultiPlayer5Master = Settings.MultiPlayer5;
+@@ -674,16 +705,31 @@
+ 
+    if (Memory.HiROM)
+    {
+-      Memory.SRAMSize = Memory.ROM [0xffd8];
+-      strncpy (Memory.ROMName, (char *) &Memory.ROM[0xffc0], ROM_NAME_LEN - 1);
+-      Memory.ROMSpeed = Memory.ROM [0xffd5];
+-      Memory.ROMType = Memory.ROM [0xffd6];
+-      Memory.ROMSize = Memory.ROM [0xffd7];
+-      Memory.ROMChecksum = Memory.ROM [0xffde] + (Memory.ROM [0xffdf] << 8);
+-      Memory.ROMComplementChecksum = Memory.ROM [0xffdc] + (Memory.ROM [0xffdd] << 8);
++      if (Memory.CalculatedSize > 0x400000 && Memory.CalculatedSize <= 0x800000)
++      {
++         int score0 = ScoreHiROMEx (0);
++         int score1 = ScoreHiROMEx (0x400000);
++         uint8 *candidate = score1 >= score0 ? Memory.ROM + 0x400000 : Memory.ROM;
++         uint8 candidateType = candidate [0xffd6];
++         if ((candidateType & 0xf0) != 0x10 && (candidateType & 0xf0) != 0x30 &&
++               (candidateType & 0xf0) != 0x40 && (candidateType & 0xf0) != 0xf0)
++         {
++            s_ExHiROM = TRUE;
++            if (candidate == Memory.ROM)
++               swapExHiROM = TRUE;
++            header = Memory.ROM + 0x400000;
++         }
++      }
++      Memory.SRAMSize = header [0xffd8];
++      strncpy (Memory.ROMName, (char *) &header[0xffc0], ROM_NAME_LEN - 1);
++      Memory.ROMSpeed = header [0xffd5];
++      Memory.ROMType = header [0xffd6];
++      Memory.ROMSize = header [0xffd7];
++      Memory.ROMChecksum = header [0xffde] + (header [0xffdf] << 8);
++      Memory.ROMComplementChecksum = header [0xffdc] + (header [0xffdd] << 8);
+ 
+-      memmove (Memory.ROMId, &Memory.ROM [0xffb2], 4);
+-      memmove (Memory.CompanyId, &Memory.ROM [0xffb0], 2);
++      memmove (Memory.ROMId, &header [0xffb2], 4);
++      memmove (Memory.CompanyId, &header [0xffb0], 2);
+ 
+       // Try to auto-detect the DSP1 chip
+       if (!Settings.ForceNoDSP1 &&
+@@ -694,10 +740,23 @@
+       if ((Memory.ROMType & 0xf0) == 0x40)
+          Settings.SDD1 = !Settings.ForceNoSDD1;
+ 
++      if (swapExHiROM)
++      {
++         uint32 half = Memory.CalculatedSize - 0x400000;
++         uint8 *tmp = (uint8 *) malloc (half);
++         if (tmp)
++         {
++            memmove (tmp, Memory.ROM, half);
++            memmove (Memory.ROM, Memory.ROM + half, half);
++            memmove (Memory.ROM + half, tmp, half);
++            free (tmp);
++         }
++         header = Memory.ROM + 0x400000;
++      }
+       if (Settings.BS)
+          BSHiROMMap ();
+       else
+-         if ((Memory.ROMSpeed & ~0x10) == 0x25)
++         if (!s_ExHiROM && (Memory.ROMSpeed & ~0x10) == 0x25)
+             TalesROMMap (Interleaved);
+          else 
+             if ((Memory.ROMSpeed & ~0x10) == 0x22 &&
+@@ -773,7 +832,7 @@
+             SA1ROMMap ();
+          }
+          else
+-            if ((Memory.ROMSpeed & ~0x10) == 0x25)
++            if (!s_ExHiROM && (Memory.ROMSpeed & ~0x10) == 0x25)
+                TalesROMMap (Interleaved);
+             else
+                if (strncmp ((char *) &Memory.ROM [0x7fc0], "SOUND NOVEL-TCOOL", 17) == 0 ||
+@@ -850,10 +909,17 @@
+          Settings.PAL = TRUE;
+       else
+          if (Memory.HiROM)
+-            // Country code
+-            Settings.PAL = Memory.ROM [0xffd9] >= 2;
++         {
++            // Country code: PAL regions are 2..12 and 18 (Tintin in Tibet);
++            // 13 is Korea (NTSC) and other values indicate NTSC dumps.
++            uint8 region = header [0xffd9];
++            Settings.PAL = (region >= 2 && region <= 12) || region == 18;
++         }
+          else
+-            Settings.PAL = Memory.ROM [0x7fd9] >= 2;
++         {
++            uint8 region = Memory.ROM [0x7fd9];
++            Settings.PAL = (region >= 2 && region <= 12) || region == 18;
++         }
+ 
+    if (Settings.PAL)
+    {
+@@ -1090,6 +1156,7 @@
+ {
+     int c;
+     int i;
++    uint32 upperOffset = s_ExHiROM ? 0x400000 : 0;
+ 
+     // Banks 00->3f and 80->bf
+     for (c = 0; c < 0x400; c += 16)
+@@ -1116,7 +1183,8 @@
+ 	    
+ 	for (i = c + 8; i < c + 16; i++)
+ 	{
+-	    Memory.Map [i] = Memory.Map [i + 0x800] = &Memory.ROM [(c << 12) % Memory.CalculatedSize];
++	    Memory.Map [i] = &Memory.ROM [((c << 12) + upperOffset) % Memory.CalculatedSize];
++	    Memory.Map [i + 0x800] = &Memory.ROM [(c << 12) % Memory.CalculatedSize];
+ 	    Memory.BlockIsROM [i] = Memory.BlockIsROM [i + 0x800] = TRUE;
+ 	}
+ 
+@@ -1147,7 +1215,8 @@
+     {
+ 	for (i = c; i < c + 16; i++)
+ 	{
+-	    Memory.Map [i + 0x400] = Memory.Map [i + 0xc00] = &Memory.ROM [(c << 12) % Memory.CalculatedSize];
++	    Memory.Map [i + 0x400] = &Memory.ROM [((c << 12) + upperOffset) % Memory.CalculatedSize];
++	    Memory.Map [i + 0xc00] = &Memory.ROM [(c << 12) % Memory.CalculatedSize];
+ 	    Memory.MemorySpeed [i + 0x400] = Memory.MemorySpeed [i + 0xc00] = SLOW_ONE_CYCLE;
+ 	    Memory.BlockIsROM [i + 0x400] = Memory.BlockIsROM [i + 0xc00] = TRUE;
+ 	}

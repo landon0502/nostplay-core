@@ -1,8 +1,8 @@
 /**
- * Module responsibility: provide a host-agnostic Snes9x WebAssembly runtime
+ * Module responsibility: provide a host-agnostic PocketSNES (snes9x2002) WebAssembly runtime
  * independent of Cocos, WeChat, DOM or Node APIs. The host only injects the
  * WASM instantiate factory; this module handles Super Nintendo ROMs, input,
- * RGBA frames, PCM audio, savestates, SRAM/RTC saves, cheats and region info.
+ * RGBA frames, PCM audio, savestates, SRAM saves, cheat ABI and region info.
  * Only one thread may drive `runFrame` after instantiation.
  */
 
@@ -26,10 +26,10 @@ export type SnesInputButton = keyof typeof SNES_INPUT;
 
 export const SNES_DEFAULT_WIDTH = 256;
 export const SNES_DEFAULT_HEIGHT = 224;
-export const SNES_MAX_WIDTH = 1024;
-export const SNES_MAX_HEIGHT = 478;
-export const SNES_FRAME_RATE_NTSC = 21477272 / 357366;
-export const SNES_FRAME_RATE_PAL = 21281370 / 425568;
+export const SNES_MAX_WIDTH = 256;
+export const SNES_MAX_HEIGHT = 239;
+export const SNES_FRAME_RATE_NTSC = (3579545 * 6) / (228 * 6 * 262);
+export const SNES_FRAME_RATE_PAL = (3579545 * 6) / (228 * 6 * 312);
 export const SNES_REGION = {
   UNKNOWN: 0,
   NTSC: 1,
@@ -162,10 +162,10 @@ interface SnesWasmExports {
 }
 
 /**
- * High-level Snes9x WASM wrapper.
+ * High-level PocketSNES (snes9x2002) WASM wrapper.
  * Frame and audio views are invalidated by the next `runFrame`; video size
- * may change per frame (hi-res or overscan modes). Snapshot, battery and RTC
- * saves return independent copies.
+ * may change per frame (224 or 239 lines with overscan). Snapshot and battery
+ * saves return independent copies; RTC save queries return `null`.
  */
 export class SnesCore {
   private readonly options: SnesCoreOptions;
@@ -188,7 +188,7 @@ export class SnesCore {
     this.options = options;
   }
 
-  /** Instantiate and initialize Snes9x; repeated calls return immediately. */
+  /** Instantiate and initialize PocketSNES; repeated calls return immediately. */
   async initialize(): Promise<void> {
     if (this.wasm) return;
     this.options.onStage?.('wasm-instantiating');
@@ -398,7 +398,7 @@ export class SnesCore {
     }
   }
 
-  /** Return an S-RTC/SPC7110 RTC save copy; games without RTC return `null`. */
+  /** Return an RTC save copy; PocketSNES does not expose RTC memory, so this returns `null`. */
   getRtcSave(): Uint8Array | null {
     const wasm = this.requireWasm();
     if (!this.loaded) return null;
@@ -408,7 +408,7 @@ export class SnesCore {
     return new Uint8Array(wasm.memory.buffer, pointer, length).slice();
   }
 
-  /** Write RTC save data; length must exactly match the core-declared size. */
+  /** Write RTC save data; unsupported by the PocketSNES core and throws `RTC_RESTORE_FAILED`. */
   loadRtcSave(data: Uint8Array): void {
     if (data.byteLength === 0) {
       throw new SnesCoreError('RTC_RESTORE_FAILED', 'SNES RTC data is empty');
@@ -445,7 +445,7 @@ export class SnesCore {
   }
 
   /**
-   * Atomically replace the native Snes9x cheat list.
+   * Atomically replace the native PocketSNES cheat list.
    * All entries are validated before the active list is touched; invalid
    * entries throw `CHEAT_APPLY_FAILED` and leave existing cheats untouched.
    */
@@ -516,14 +516,14 @@ export class SnesCore {
     }
   }
 
-  /** Clear the native Snes9x cheat list. */
+  /** Clear the native PocketSNES cheat list. */
   clearCheats(): void {
     const wasm = this.wasm;
     if (!wasm || typeof wasm.snes_wasm_cheats_clear !== 'function') return;
     wasm.snes_wasm_cheats_clear();
   }
 
-  /** Free the Snes9x runtime; safe to call repeatedly. */
+  /** Free the PocketSNES runtime; safe to call repeatedly. */
   dispose(): void {
     try {
       this.wasm?.snes_wasm_dispose();
@@ -652,7 +652,7 @@ export interface SnesWasmImportOptions {
 
 /**
  * Host stubs required by Emscripten standalone WASM.
- * These stubs only satisfy the Snes9x subset without filesystem, dynamic linking or threads.
+ * These stubs only satisfy the PocketSNES subset without filesystem, dynamic linking or threads.
  */
 export function createSnesWasmImports(
   options: SnesWasmImportOptions = {},
@@ -744,7 +744,7 @@ export function createSnesWasmImports(
 }
 
 /**
- * Instantiate Snes9x from binary for Web, Node tests and custom hosts.
+ * Instantiate PocketSNES from binary for Web, Node tests and custom hosts.
  */
 export async function instantiateSnesWasm(
   binary: BufferSource,
