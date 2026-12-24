@@ -1,5 +1,5 @@
 ---
-'@nostplay/neo-core': major
+'@nostplay/neo-core': patch
 ---
 
 Add `@nostplay/neo-core`: a Neo Geo AES/MVS WebAssembly runtime built from

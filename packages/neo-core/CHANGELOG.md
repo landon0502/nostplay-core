@@ -1,8 +1,8 @@
 # @nostplay/neo-core
 
-## 2.0.0
+## 1.0.2
 
-### Major Changes
+### Patch Changes
 
 - Replaced the Geolith runtime with FinalBurn Neo (FBNeo, pinned commit
   `88e7f4a5966d1f5f6e9a6ea889c406dce7b3d4ab`); FBNeo uses a non-commercial
