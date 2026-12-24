@@ -128,24 +128,77 @@ bool envCallback(unsigned cmd, void* data) {
   }
 }
 
+#ifdef __wasm_simd128__
+using U16x8 = unsigned short __attribute__((vector_size(16)));
+using U16x4 = unsigned short __attribute__((vector_size(8)));
+using U32x4 = unsigned int __attribute__((vector_size(16)));
+
+/** 把 4 个 RGB565 像素并行扩展为 RGBA8888。 */
+static inline U32x4 expandRgb565(U32x4 pixel) {
+  const U32x4 mask5 = {0x1fu, 0x1fu, 0x1fu, 0x1fu};
+  const U32x4 mask6 = {0x3fu, 0x3fu, 0x3fu, 0x3fu};
+  const U32x4 alpha = {0xff000000u, 0xff000000u, 0xff000000u, 0xff000000u};
+  U32x4 r = (pixel >> 11) & mask5;
+  U32x4 g = (pixel >> 5) & mask6;
+  U32x4 b = pixel & mask5;
+  r = (r << 3) | (r >> 2);
+  g = (g << 2) | (g >> 4);
+  b = (b << 3) | (b >> 2);
+  return r | (g << 8) | (b << 16) | alpha;
+}
+#endif
+
+uint32_t gR5Lut[32];
+uint32_t gG6Lut[64];
+uint32_t gB5Lut[32];
+
+/** 初始化不依赖 SIMD 的 RGB565 分量查找表，保证旧设备运行时可用。 */
+void initVideoLut() {
+  for (unsigned value = 0; value < 32; ++value) {
+    const uint32_t expanded = (value << 3) | (value >> 2);
+    gR5Lut[value] = expanded;
+    gB5Lut[value] = (expanded << 16) | 0xff000000u;
+  }
+  for (unsigned value = 0; value < 64; ++value) {
+    gG6Lut[value] = ((value << 2) | (value >> 4)) << 8;
+  }
+}
+
+/** 单行 RGB565 → RGBA8888 转换；WASM SIMD 下每轮处理 8 像素。 */
+static inline void convertRgb565Row(const uint16_t* row, uint8_t* target, unsigned width) {
+  unsigned x = 0;
+#ifdef __wasm_simd128__
+  for (; x + 8 <= width; x += 8) {
+    U16x8 packed;
+    memcpy(&packed, row + x, sizeof(packed));
+    const U16x4 low = {packed[0], packed[1], packed[2], packed[3]};
+    const U16x4 high = {packed[4], packed[5], packed[6], packed[7]};
+    const U32x4 lowExpanded = expandRgb565(__builtin_convertvector(low, U32x4));
+    const U32x4 highExpanded = expandRgb565(__builtin_convertvector(high, U32x4));
+    memcpy(target + x * 4, &lowExpanded, 16);
+    memcpy(target + x * 4 + 16, &highExpanded, 16);
+  }
+#endif
+  uint32_t* out = reinterpret_cast<uint32_t*>(target + x * 4);
+  const unsigned remaining = width - x;
+  for (unsigned index = 0; index < remaining; ++index) {
+    const uint16_t color = row[x + index];
+    out[index] = gR5Lut[color >> 11]
+        | gG6Lut[(color >> 5) & 0x3f]
+        | gB5Lut[color & 0x1f];
+  }
+}
+
 void videoCallback(const void* data, unsigned width, unsigned height, size_t pitch) {
   if (!data || width == 0 || height == 0) return;
   if (width > kMaxWidth || height > kMaxHeight) return;
   if (pitch < static_cast<size_t>(width) * sizeof(uint16_t)) return;
   for (unsigned y = 0; y < height; ++y) {
     const uint8_t* source = static_cast<const uint8_t*>(data) + static_cast<size_t>(y) * pitch;
-    const uint16_t* row = reinterpret_cast<const uint16_t*>(source);
-    uint8_t* target = gState.frame.data() + static_cast<size_t>(y) * width * 4;
-    for (unsigned x = 0; x < width; ++x) {
-      const uint16_t color = row[x];
-      const uint8_t r = static_cast<uint8_t>((color >> 11) & 0x1f);
-      const uint8_t g = static_cast<uint8_t>((color >> 5) & 0x3f);
-      const uint8_t b = static_cast<uint8_t>(color & 0x1f);
-      target[x * 4 + 0] = static_cast<uint8_t>((r << 3) | (r >> 2));
-      target[x * 4 + 1] = static_cast<uint8_t>((g << 2) | (g >> 4));
-      target[x * 4 + 2] = static_cast<uint8_t>((b << 3) | (b >> 2));
-      target[x * 4 + 3] = 0xff;
-    }
+    convertRgb565Row(
+        reinterpret_cast<const uint16_t*>(source),
+        gState.frame.data() + static_cast<size_t>(y) * width * 4,
+        width);
   }
   gState.width = width;
   gState.height = height;
@@ -155,9 +208,8 @@ void videoCallback(const void* data, unsigned width, unsigned height, size_t pit
 
 size_t audioBatchCallback(const int16_t* data, size_t frames) {
   if (!data || frames == 0) return frames;
-  const size_t base = gState.audio.size();
-  gState.audio.resize(base + frames * kAudioChannels);
-  memcpy(gState.audio.data() + base, data, frames * kAudioChannels * sizeof(int16_t));
+  // 直接追加到预留容量，避免 vector::resize 对新增元素先清零再拷贝。
+  gState.audio.insert(gState.audio.end(), data, data + frames * kAudioChannels);
   return frames;
 }
 
@@ -245,7 +297,9 @@ extern "C" {
 
 void snes_wasm_init(void) {
   unloadGame();
+  initVideoLut();
   gState.frame.assign(kFrameBytes, 0);
+  gState.audio.reserve(4096);
   gLogCallback = noopLog;
   registerCallbacks();
   retro_init();
@@ -281,6 +335,7 @@ int snes_wasm_load_rom(const uint8_t* data, size_t length) {
   }
 
   gState.loaded = true;
+  gState.audio.reserve(4096);
   gState.buttons[0] = 0;
   gState.buttons[1] = 0;
   gState.width = 256;

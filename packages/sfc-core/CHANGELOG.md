@@ -1,5 +1,11 @@
 # @nostplay/sfc-core
 
+## 1.0.1
+
+### Patch Changes
+
+- Optimize WASM hot paths: build with LTO/function-sections and garbage collection, speed up RGB565→RGBA8888 conversion with component lookup tables (SIMD path remains optional and off for device compatibility), pre-reserve audio buffers, and cache WASM framebuffer/audio TypedArray views to reduce per-frame allocations.
+
 ## 1.0.0
 
 ### Major Changes

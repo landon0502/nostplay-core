@@ -1,6 +1,6 @@
 {
   "name": "@nostplay/sfc-core",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Host-agnostic Snes9x WebAssembly runtime for Super Nintendo emulation.",
   "type": "module",
   "main": "./dist/index.js",

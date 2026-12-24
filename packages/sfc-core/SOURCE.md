@@ -20,8 +20,11 @@ separately and linked against the upstream Snes9x core sources (including
 `libretro/libretro.cpp` and the bundled `libretro-common` sources); no upstream
 source file is modified. The adapter provides:
 
-- a minimal libretro frontend: RGB565 video conversion to RGBA8888, audio batch
-  collection, two-player input mapping, and a no-op log callback;
+- a minimal libretro frontend: RGB565 video conversion to RGBA8888 using
+  precomputed component lookup tables (an optional WASM SIMD128 path is kept
+  behind `__wasm_simd128__` but is not enabled in the compatible release
+  build), pre-reserved audio batch collection, two-player input mapping, and a
+  no-op log callback;
 - `snes_wasm_init` / `snes_wasm_dispose`: lifecycle;
 - `snes_wasm_load_rom`: in-memory `.sfc` / `.smc` loading through
   `retro_load_game` (no filesystem or external BIOS required);
@@ -37,20 +40,24 @@ source file is modified. The adapter provides:
   `S9xAddCheatGroup` / `S9xEnableCheatGroup` for the native list.
 
 The build uses Emscripten with the flags documented in
-`scripts/build-wasm.sh`: `-O3 -DNDEBUG`, `__LIBRETRO__`,
+`scripts/build-wasm.sh`: `-O3 -DNDEBUG -flto`,
+`-ffunction-sections -fdata-sections`, `__LIBRETRO__`,
 `ALLOW_CPU_OVERCLOCK`, `SKIP_STDIO_REDEFINES`, `RETRO_ATOMIC_FORCE_VOLATILE`
 (single-threaded build), `-fno-strict-aliasing -fno-exceptions -fno-rtti`,
 and the upstream Snes9x C/C++ source list plus `libretro-common`. The final
-standalone WASM uses `STANDALONE_WASM=1`, `FILESYSTEM=0`,
-`ALLOW_MEMORY_GROWTH=0`, `INITIAL_MEMORY=67108864`, `STACK_SIZE=1048576`,
-`SUPPORT_LONGJMP=0`, and an explicit export list. No ROMs or BIOS files are
-part of the source or binary distribution.
+standalone WASM is linked with `-flto -Wl,--gc-sections` and uses
+`STANDALONE_WASM=1`, `FILESYSTEM=0`, `ALLOW_MEMORY_GROWTH=0`,
+`INITIAL_MEMORY=67108864`, `STACK_SIZE=1048576`, `SUPPORT_LONGJMP=0`, and an
+explicit export list. The release build intentionally omits `-msimd128` so
+WeChat device WebAssembly runtimes without SIMD128 support can still
+instantiate the module. No ROMs or BIOS files are part of the source or binary
+distribution.
 
 ## Packaged binary
 
 - Artifact: `wasm/snes.wasm`
-- SHA-256: `8ef7820b730d61a68487734fb307c45d7b5b2b3f2b12cc4e1ae9b5e65c9f8e56`
-- Size: 2,942,113 bytes
+- SHA-256: `974c4ce00a4249b77a111767f09c485fa1600d91a35f9715bc82ae6983d3b23a`
+- Size: 2,955,288 bytes
 
 ## Complete source archive for a release
 

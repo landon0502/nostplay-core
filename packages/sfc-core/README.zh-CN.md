@@ -28,6 +28,9 @@ pnpm --filter @nostplay/sfc-core run test
 npm install @nostplay/sfc-core
 ```
 
+打包的 `wasm/snes.wasm` 默认不启用 WebAssembly SIMD128，确保旧版微信真机
+`WXWebAssembly` 运行时也能正常实例化，同时在现代浏览器中保持兼容运行。
+
 ## 用法
 
 ```ts

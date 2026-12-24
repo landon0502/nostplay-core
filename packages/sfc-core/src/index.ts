@@ -172,6 +172,11 @@ export class SnesCore {
   private wasm: SnesWasmExports | null = null;
   private frameBuffer = new Uint8Array(SNES_DEFAULT_WIDTH * SNES_DEFAULT_HEIGHT * BYTES_PER_PIXEL);
   private audioSamples = new Int16Array(0);
+  /** 缓存 WASM 内存视图，避免逐帧重复创建 TypedArray 包装对象。 */
+  private frameViewPointer = 0;
+  private frameViewLength = 0;
+  private audioViewPointer = 0;
+  private audioViewLength = 0;
   private width = SNES_DEFAULT_WIDTH;
   private height = SNES_DEFAULT_HEIGHT;
   private audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
@@ -267,13 +272,11 @@ export class SnesCore {
     }
     this.width = width;
     this.height = height;
-    this.frameBuffer = new Uint8Array(wasm.memory.buffer, framePointer, frameLength);
+    this.updateFrameView(wasm.memory.buffer, framePointer, frameLength);
 
     const audioPointer = wasm.snes_wasm_audio_ptr();
     const audioLength = wasm.snes_wasm_audio_len();
-    this.audioSamples = audioPointer && audioLength > 0
-      ? new Int16Array(wasm.memory.buffer, audioPointer, audioLength)
-      : new Int16Array(0);
+    this.updateAudioView(wasm.memory.buffer, audioPointer, audioLength);
     this.audioSampleRate = wasm.snes_wasm_audio_sample_rate() || this.audioSampleRate;
     this.frameNumber += 1;
     const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -548,6 +551,36 @@ export class SnesCore {
     return rate > 0 ? rate : DEFAULT_AUDIO_SAMPLE_RATE;
   }
 
+  /** 仅当指针、长度或 WASM 内存变化时重建帧缓冲视图。 */
+  private updateFrameView(memory: ArrayBuffer, pointer: number, length: number): void {
+    if (
+      this.frameBuffer.buffer === memory
+      && this.frameViewPointer === pointer
+      && this.frameViewLength === length
+    ) return;
+    this.frameViewPointer = pointer;
+    this.frameViewLength = length;
+    this.frameBuffer = new Uint8Array(memory, pointer, length);
+  }
+
+  /** 仅当音频缓冲指针、长度或 WASM 内存变化时重建 PCM 视图。 */
+  private updateAudioView(memory: ArrayBuffer, pointer: number, length: number): void {
+    if (!pointer || length <= 0) {
+      if (this.audioSamples.length !== 0) this.audioSamples = new Int16Array(0);
+      this.audioViewPointer = 0;
+      this.audioViewLength = 0;
+      return;
+    }
+    if (
+      this.audioSamples.buffer === memory
+      && this.audioViewPointer === pointer
+      && this.audioViewLength === length
+    ) return;
+    this.audioViewPointer = pointer;
+    this.audioViewLength = length;
+    this.audioSamples = new Int16Array(memory, pointer, length);
+  }
+
   private resetRuntimeState(): void {
     this.region = 'unknown';
     this.frameNumber = 0;
@@ -556,6 +589,10 @@ export class SnesCore {
     this.audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
     this.audioSamples = new Int16Array(0);
     this.frameBuffer = new Uint8Array(this.width * this.height * BYTES_PER_PIXEL);
+    this.frameViewPointer = 0;
+    this.frameViewLength = 0;
+    this.audioViewPointer = 0;
+    this.audioViewLength = 0;
   }
 
   private requireWasm(): SnesWasmExports {

@@ -31,6 +31,9 @@ pnpm --filter @nostplay/sfc-core run test
 npm install @nostplay/sfc-core
 ```
 
+The packaged `wasm/snes.wasm` is built without WebAssembly SIMD128 so it can
+run on older WeChat device WebAssembly runtimes as well as modern browsers.
+
 ## Usage
 
 ```ts

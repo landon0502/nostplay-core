@@ -44,6 +44,8 @@ command -v em++ >/dev/null || { echo "em++ not on PATH" >&2; exit 2; }
 
 FLAGS=(
   -O3 -DNDEBUG
+  -flto
+  -ffunction-sections -fdata-sections
   -D__LIBRETRO__ -DALLOW_CPU_OVERCLOCK -DSKIP_STDIO_REDEFINES
   -DRETRO_ATOMIC_FORCE_VOLATILE
   -fno-strict-aliasing -fno-exceptions -fno-rtti
@@ -144,7 +146,8 @@ emar rcs "$BUILD/libsnes.a" "$BUILD"/obj/*.o
 
 EXPORTS='["_malloc","_free","_snes_wasm_init","_snes_wasm_dispose","_snes_wasm_load_rom","_snes_wasm_reset","_snes_wasm_set_player_buttons","_snes_wasm_run_frame","_snes_wasm_framebuffer_ptr","_snes_wasm_framebuffer_len","_snes_wasm_framebuffer_width","_snes_wasm_framebuffer_height","_snes_wasm_audio_ptr","_snes_wasm_audio_len","_snes_wasm_audio_sample_rate","_snes_wasm_audio_channels","_snes_wasm_region","_snes_wasm_frame_rate_micro","_snes_wasm_capture_state","_snes_wasm_state_ptr","_snes_wasm_state_len","_snes_wasm_restore_state","_snes_wasm_battery_ptr","_snes_wasm_battery_len","_snes_wasm_load_battery","_snes_wasm_rtc_ptr","_snes_wasm_rtc_len","_snes_wasm_load_rtc","_snes_wasm_cheat_abi_version","_snes_wasm_cheats_apply","_snes_wasm_cheats_clear"]'
 
-em++ -O3 -std=gnu++11 --no-entry \
+em++ -O3 -flto -std=gnu++11 --no-entry \
+  -Wl,--gc-sections \
   -sSTANDALONE_WASM=1 \
   -sWASM=1 \
   -sFILESYSTEM=0 \
