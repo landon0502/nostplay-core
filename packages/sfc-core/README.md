@@ -1,4 +1,4 @@
-# @nostplay/snes-core
+# @nostplay/sfc-core
 
 A host-agnostic Snes9x WebAssembly runtime for Super Nintendo Entertainment
 System emulation. The package does not import Cocos, WeChat, DOM, or Node APIs
@@ -21,14 +21,14 @@ commands from the workspace root unless stated otherwise:
 
 ```bash
 pnpm install
-pnpm --filter @nostplay/snes-core run build
-pnpm --filter @nostplay/snes-core run test
+pnpm --filter @nostplay/sfc-core run build
+pnpm --filter @nostplay/sfc-core run test
 ```
 
 ## Install
 
 ```bash
-npm install @nostplay/snes-core
+npm install @nostplay/sfc-core
 ```
 
 ## Usage
@@ -38,7 +38,7 @@ import {
   SNES_INPUT,
   SnesCore,
   instantiateSnesWasm,
-} from '@nostplay/snes-core';
+} from '@nostplay/sfc-core';
 
 const wasmBytes = await fetch('/snes/snes.wasm').then((response) =>
   response.arrayBuffer(),
@@ -133,9 +133,9 @@ if (core.supportsCheats()) {
 - `applyCheats([])` and `clearCheats()` clear the list; loading another ROM or
   disposing clears native cheats.
 
-Copy `node_modules/@nostplay/snes-core/wasm/snes.wasm` into the host's static
+Copy `node_modules/@nostplay/sfc-core/wasm/snes.wasm` into the host's static
 asset pipeline, or expose the package export
-`@nostplay/snes-core/wasm/snes.wasm` through the bundler.
+`@nostplay/sfc-core/wasm/snes.wasm` through the bundler.
 
 ## Custom hosts
 
@@ -206,11 +206,11 @@ dist/        tsc output (generated, not committed)
 From the workspace root, after `pnpm install`:
 
 ```bash
-pnpm --filter @nostplay/snes-core run test
-pnpm --filter @nostplay/snes-core run verify:package
-SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/snes-core run source:archive
-pnpm --filter @nostplay/snes-core pack --dry-run
-pnpm --filter @nostplay/snes-core publish
+pnpm --filter @nostplay/sfc-core run test
+pnpm --filter @nostplay/sfc-core run verify:package
+SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/sfc-core run source:archive
+pnpm --filter @nostplay/sfc-core pack --dry-run
+pnpm --filter @nostplay/sfc-core publish
 ```
 
 The published artifact must ship with the Corresponding Source archive; see

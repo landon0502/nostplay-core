@@ -1,7 +1,7 @@
 # Corresponding Source
 
 This document identifies the source code for the object code distributed in
-`@nostplay/snes-core` (npm scoped package).
+`@nostplay/sfc-core` (npm scoped package).
 
 ## Exact upstream revision
 
@@ -58,14 +58,14 @@ A distributor must attach the corresponding source archive to the same release
 page as the npm package. With a full Git checkout of the pinned upstream commit:
 
 ```bash
-SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/snes-core run source:archive
+SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/sfc-core run source:archive
 ```
 
 The command writes:
 
 ```text
-release/nostplay-snes-core-<version>-source.tar.gz
-release/nostplay-snes-core-<version>-source.tar.gz.sha256
+release/nostplay-sfc-core-<version>-source.tar.gz
+release/nostplay-sfc-core-<version>-source.tar.gz.sha256
 ```
 
 The archive contains the exact upstream tree at the pinned commit, the local
@@ -74,8 +74,8 @@ available for as long as the corresponding npm version is distributed.
 
 ## Rebuild
 
-Run from `packages/snes-core` (or prefix each command with
-`pnpm --filter @nostplay/snes-core` from the workspace root):
+Run from `packages/sfc-core` (or prefix each command with
+`pnpm --filter @nostplay/sfc-core` from the workspace root):
 
 ```bash
 EMSDK_DIR=/path/to/emsdk \

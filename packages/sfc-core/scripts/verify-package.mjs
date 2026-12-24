@@ -21,7 +21,7 @@ const requiredFiles = [
   'wasm/snes.wasm',
 ];
 
-if (pkg.name !== '@nostplay/snes-core') {
+if (pkg.name !== '@nostplay/sfc-core') {
   throw new Error(`unexpected package name: ${pkg.name}`);
 }
 if (pkg.license !== 'SEE LICENSE IN LICENSE') {

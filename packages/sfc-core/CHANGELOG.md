@@ -1,4 +1,4 @@
-# @nostplay/snes-core
+# @nostplay/sfc-core
 
 ## 1.0.0
 

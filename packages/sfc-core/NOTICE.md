@@ -1,6 +1,6 @@
 # Open Source Notice
 
-`@nostplay/snes-core` is an independent package derived from Snes9x
+`@nostplay/sfc-core` is an independent package derived from Snes9x
 (<https://github.com/libretro/snes9x>), pinned at commit
 `af870e0e46e02c64818d02db221040cc06d4aafc`. It is not an official Snes9x
 release.

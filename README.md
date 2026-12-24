@@ -15,13 +15,13 @@ English | [Chinese](README.zh-CN.md)
 | [`@nostplay/nds-core`](packages/nds-core/README.md) | melonDS (NDS) | [melonDS](https://github.com/melonDS-emu/melonDS) @ `b86390e` (1.1) | `GPL-3.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-3-Clause AND BSD-2-Clause AND Unlicense` | 1.0.0 |
 | [`@nostplay/ngp-core`](packages/ngp-core/README.md) | Beetle NGP (Neo Geo Pocket / Color) | [beetle-ngp-libretro](https://github.com/libretro/beetle-ngp-libretro) @ `a50d5ac` | `GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT` | 1.0.0 |
 | [`@nostplay/neo-core`](packages/neo-core/README.md) | FinalBurn Neo (Neo Geo AES / MVS) | [fbneo](https://github.com/libretro/fbneo) @ `88e7f4a` | FB Neo License (non-commercial, with MAME terms) | 1.0.2 |
-| [`@nostplay/snes-core`](packages/snes-core/README.md) | Snes9x (SNES) | [snes9x](https://github.com/libretro/snes9x) @ `af870e0` | Snes9x License (non-commercial, personal use only) | 1.0.0 |
+| [`@nostplay/sfc-core`](packages/sfc-core/README.md) | Snes9x (SNES) | [snes9x](https://github.com/libretro/snes9x) @ `af870e0` | Snes9x License (non-commercial, personal use only) | 1.0.0 |
 
 New cores follow the same layout and naming (`@nostplay/<platform>-core`) and
 are added under `packages/` as separate workspace packages.
 
 > Snes9x is distributed under its non-commercial, personal-use license; see
-> `packages/snes-core/NOTICE.md` before redistribution.
+> `packages/sfc-core/NOTICE.md` before redistribution.
 >
 > FBNeo is distributed under its non-commercial license with additional MAME
 > license terms and requires modified source to be made public; see
@@ -36,7 +36,7 @@ packages/
   nds-core/           melonDS WASM runtime (NDS)
   ngp-core/           Beetle NGP WASM runtime (Neo Geo Pocket / Color)
   neo-core/           FinalBurn Neo (FBNeo) WASM runtime (Neo Geo AES / MVS)
-  snes-core/          Snes9x WASM runtime (SNES)
+  sfc-core/          Snes9x WASM runtime (SNES)
     src/              TypeScript runtime (no Cocos / WeChat / DOM / Node in core)
     native/           C++ WASM adapter
     wasm/             Packaged binary + SHA-256
@@ -94,7 +94,7 @@ pnpm run release:mgba-core
 pnpm run release:nds-core
 pnpm run release:ngp-core
 pnpm run release:neo-core
-pnpm run release:snes-core
+pnpm run release:sfc-core
 ```
 
 Every published core carries license obligations inherited from its upstream

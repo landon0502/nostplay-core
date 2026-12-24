@@ -7,7 +7,7 @@ COMMIT="$(tr -d '[:space:]' < "$PACKAGE/UPSTREAM_COMMIT.txt")"
 SRC="${SNES_SOURCE_DIR:-}"
 OUT_DIR="${SOURCE_ARCHIVE_DIR:-$PACKAGE/release}"
 VERSION="$(node -e 'process.stdout.write(require(process.argv[1]).version)' "$PACKAGE/package.json")"
-ARCHIVE="$OUT_DIR/nostplay-snes-core-$VERSION-source.tar.gz"
+ARCHIVE="$OUT_DIR/nostplay-sfc-core-$VERSION-source.tar.gz"
 
 if [[ -z "$SRC" ]]; then
   echo "SNES_SOURCE_DIR is required." >&2
@@ -27,7 +27,7 @@ if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]]; then
   exit 2
 fi
 
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nostplay-snes-core-source.XXXXXX")"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nostplay-sfc-core-source.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/upstream" "$STAGE/local" "$OUT_DIR"
 
@@ -38,7 +38,7 @@ cp "$PACKAGE/package.json" "$PACKAGE/README.md" "$PACKAGE/README.zh-CN.md" \
 cp -R "$PACKAGE/src" "$PACKAGE/scripts" "$PACKAGE/native" "$PACKAGE/licenses" "$STAGE/local/"
 
 cat > "$STAGE/SOURCE-MANIFEST.txt" <<MANIFEST
-Package: @nostplay/snes-core
+Package: @nostplay/sfc-core
 Version: $VERSION
 Upstream: https://github.com/libretro/snes9x
 Commit: $COMMIT

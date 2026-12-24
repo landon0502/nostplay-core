@@ -1,4 +1,4 @@
-# @nostplay/snes-core
+# @nostplay/sfc-core
 
 面向 Super Nintendo Entertainment System 模拟的、与宿主无关的 Snes9x
 WebAssembly 运行时。本包运行时核心不依赖 Cocos、微信、DOM 或 Node API。宿主
@@ -18,14 +18,14 @@ WebAssembly 运行时。本包运行时核心不依赖 Cocos、微信、DOM 或 
 
 ```bash
 pnpm install
-pnpm --filter @nostplay/snes-core run build
-pnpm --filter @nostplay/snes-core run test
+pnpm --filter @nostplay/sfc-core run build
+pnpm --filter @nostplay/sfc-core run test
 ```
 
 ## 安装
 
 ```bash
-npm install @nostplay/snes-core
+npm install @nostplay/sfc-core
 ```
 
 ## 用法
@@ -35,7 +35,7 @@ import {
   SNES_INPUT,
   SnesCore,
   instantiateSnesWasm,
-} from '@nostplay/snes-core';
+} from '@nostplay/sfc-core';
 
 const wasmBytes = await fetch('/snes/snes.wasm').then((response) =>
   response.arrayBuffer(),
@@ -124,8 +124,8 @@ if (core.supportsCheats()) {
 - `applyCheats([])` 与 `clearCheats()` 清空列表；加载其他 ROM 或 `dispose()`
   也会清空原生金手指。
 
-将 `node_modules/@nostplay/snes-core/wasm/snes.wasm` 复制到宿主的静态资源管线，
-或通过打包器暴露包导出 `@nostplay/snes-core/wasm/snes.wasm`。
+将 `node_modules/@nostplay/sfc-core/wasm/snes.wasm` 复制到宿主的静态资源管线，
+或通过打包器暴露包导出 `@nostplay/sfc-core/wasm/snes.wasm`。
 
 ## 自定义宿主
 
@@ -193,11 +193,11 @@ dist/        tsc 输出（自动生成，不提交）
 在工作区根目录执行（先完成 `pnpm install`）：
 
 ```bash
-pnpm --filter @nostplay/snes-core run test
-pnpm --filter @nostplay/snes-core run verify:package
-SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/snes-core run source:archive
-pnpm --filter @nostplay/snes-core pack --dry-run
-pnpm --filter @nostplay/snes-core publish
+pnpm --filter @nostplay/sfc-core run test
+pnpm --filter @nostplay/sfc-core run verify:package
+SNES_SOURCE_DIR=/path/to/snes9x pnpm --filter @nostplay/sfc-core run source:archive
+pnpm --filter @nostplay/sfc-core pack --dry-run
+pnpm --filter @nostplay/sfc-core publish
 ```
 
 发布产物必须附带对应源码归档；具体流程与法律依据见 `SOURCE.md`。

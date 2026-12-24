@@ -42,7 +42,7 @@ importers:
         specifier: ^5.1.6
         version: 5.9.3
 
-  packages/snes-core:
+  packages/sfc-core:
     devDependencies:
       typescript:
         specifier: ^5.1.6
