@@ -80,9 +80,15 @@ const pcm = core.getAudioSamples();     // S16 交错立体声
 
 ### 画面
 
-FBNeo 的 Neo Geo 默认输出会裁剪到 `304 x 224` 可见区域，格式为 RGBA8888
+FBNeo 的 Neo Geo 默认输出会裁剪到 `304 x 224` 可见区域，默认转换为 RGBA8888
 （`NEO_SCREEN_WIDTH x NEO_SCREEN_HEIGHT`）。缩放由宿主完成（通常为 4:3 或整数
 倍缩放）。`getVideoSize()` 返回核心当前声明的实际尺寸。
+
+性能敏感场景可开启原始帧输出：`new NeoCore({ rawOutput: true })` 或运行期调用
+`setRawFrameOutput(true)`。开启后 `getFrameBuffer()` 直接指向 FBNeo 的 XRGB8888
+帧缓冲（内存字节序 `B,G,R,X`），不做通道转换，宿主需在着色器或采样端交换 R/B
+通道；`getFrameFormat()` / `isRawFrameActive()` 可查询当前帧格式。核心回退到
+16 位像素格式时仍会自动转换并返回 RGBA8888。
 
 ### 输入
 
@@ -100,9 +106,18 @@ Geo Classic RetroPad 布局（`A/B/C/D` -> RetroPad `B/A/Y/X`）。
 
 FBNeo 对 Neo Geo 报告的帧率约为 `59.18` fps（AES/MVS 均如此）。请使用
 `getFrameRate()` 配合时间戳累加器调度，不要使用固定 60Hz 定时器。音频为立体声
-交错 S16 PCM，按 44.1 kHz 配置；FBNeo 的 libretro timing 在 59.18 fps、每帧
-745 采样下报告约 44,089 Hz，因此重采样时请使用
-`getAudioFormat().sampleRate` / `frame.audioSampleRate`。
+交错 S16 PCM，默认按 44.1 kHz 配置；也可在加载 ROM 前通过
+`new NeoCore({ audioSampleRate: 48000 })` 或 `setAudioSampleRate(48000)` 切换为
+48 kHz。FBNeo 的 libretro timing 在 59.18 fps、每帧 745 采样下报告约 44,089 Hz，
+因此重采样时请使用 `getAudioFormat().sampleRate` / `frame.audioSampleRate`。
+
+音频插值质量可通过 `new NeoCore({ audioInterpolation: 'performance' })` 或
+`setAudioInterpolation('performance')` 在加载 ROM 前关闭（默认 `'quality'`：
+4 点 3 阶 FM 插值；`'performance'` 关闭插值以降低每帧 CPU 开销）。
+
+画面渲染压力过大时可通过 `new NeoCore({ frameskip: 1 })` 或运行期
+`setFrameskip(1)` 开启固定帧跳过：跳过的帧仍推进 CPU/音频并保持上一帧画面，
+`frame.videoUpdated` 为 `false`，宿主可据此跳过纹理上传。
 
 ### 即时存档与电池存档
 
@@ -151,17 +166,29 @@ const core = new NeoCore({ instantiate: async () => instance });
 ```
 
 `neo.wasm` 是独立、单线程、软件渲染的 WASM（`STANDALONE_WASM=1`、
-`FILESYSTEM=0`、无线程/SharedArrayBuffer）。它使用 WASM 内存增长：初始 64 MiB，
-最大 1 GiB。WASM 约 7.4 MB；Neo Geo ROM ZIP 常见为几十 MB，解压后驻留 WASM
-线性内存，请在目标设备上确认可用内存。导入对象中包含未使用的
-Emscripten/plutosvg 异常桥接桩，正常模拟不会调用它们。
+`FILESYSTEM=0`、无线程/SharedArrayBuffer），启用 LTO 编译。它使用 WASM 内存
+增长：初始 32 MiB，最大 512 MiB。WASM 约 3.6 MB（已裁剪 artwork/SVG 与大字体）；Neo Geo ROM ZIP 常见为几十
+MB，解压后驻留 WASM 线性内存，请在目标设备上确认可用内存。导入对象中包含未
+使用的 Emscripten 异常桥接桩，正常模拟不会调用它们。
 
 ## API 契约
 
 - `loadRom(romZip, biosZip, { setName })` 接受 Neo Geo MAME/FBNeo ROM 集 ZIP、
   `neogeo.zip` 以及驱动 set 名；仅支持卡带模式（本 ABI 不暴露 Neo Geo CD）。
 - `runFrame` 同步推进一帧，接受 P1/P2 输入掩码。
-- `getFrameBuffer` 返回 `getVideoSize()`（通常 304x224）尺寸的 RGBA8888 字节。
+- `getFrameBuffer` 返回 `getVideoSize()` 声明的尺寸；默认 RGBA8888，开启
+  `rawOutput` 且核心使用 XRGB8888 时返回原始 BGRX 字节（用 `getFrameFormat()`
+  判断）。
+- `setRawFrameOutput(enabled)` 可在运行期切换原始帧输出。
+- `colorDepth32: false`（对应 FBNeo `fbneo-allow-depth-32=disabled`）启用 RGB565 原始帧，
+  `getFrameFormat()` 返回 `rgb565`，帧缓冲字节数减半并降低核心渲染带宽。
+- `setVideoEnabled(enabled)` 可逐帧关闭视频渲染：该帧只推进 CPU/音频、保持上一帧画面并返回
+  `videoUpdated: false`；补帧批次中宿主可只在最后一帧开启渲染。
+- `setAudioInterpolation('quality' | 'performance')` 与 `setAudioSampleRate(44100 | 48000)`
+  必须在 `loadRom` 前调用。
+- `setFrameskip(0..5)` 可运行期切换固定帧跳过；`frame.videoUpdated` 表示本帧是否产生新画面。
+- `setAudioEnabled(false)` 通过 libretro 硬关闭位跳过 FBNeo 声音模拟，恢复后下一帧重新输出 PCM。
+- `getMemoryBytes()` 返回当前 WASM 线性内存字节数，便于宿主展示内存观测值。
 - `getAudioSamples` 返回 `getAudioFormat().sampleRate` 的有符号 16 位交错立体
   声 PCM。
 - 帧缓冲和音频视图在下次 `runFrame` 后失效。

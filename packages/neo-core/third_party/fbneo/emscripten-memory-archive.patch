@@ -153,3 +153,57 @@
  	#include <setjmp.h>
  	extern jmp_buf m68ki_aerr_trap;
  
+--- a/src/dep/libs/plutosvg/plutovg-ft-raster.c
++++ b/src/dep/libs/plutosvg/plutovg-ft-raster.c
+@@ -58,11 +58,17 @@
+ #include "plutovg-ft-raster.h"
+ #include "plutovg-ft-math.h"
+ 
++#ifdef __EMSCRIPTEN__
++#define pvg_ft_setjmp(x) 0
++#define pvg_ft_longjmp(x, y) abort()
++#define pvg_ft_jmp_buf  int
++#else
+ #include <setjmp.h>
+ 
+ #define pvg_ft_setjmp   setjmp
+ #define pvg_ft_longjmp  longjmp
+ #define pvg_ft_jmp_buf  jmp_buf
++#endif
+ 
+ #include <stddef.h>
+ 
+--- a/src/burner/libretro/deps/ugui/ugui_config.h
++++ b/src/burner/libretro/deps/ugui/ugui_config.h
+@@ -25,7 +25,7 @@
+ #define UGUI_USE_UTF8
+ 
+ /* Enable needed fonts */
+-#define UGUI_USE_FONT_SourceHanSansCN_Medium_13X17
++// #define UGUI_USE_FONT_SourceHanSansCN_Medium_13X17  // trimmed: use FONT_8X8
+ #define UGUI_USE_FONT_8X8
+ /*
+ #define UGUI_USE_FONT_4X16
+--- a/src/burner/libretro/ugui_tools.c
++++ b/src/burner/libretro/ugui_tools.c
+@@ -48,7 +48,7 @@
+ 
+    /* init uGUI */
+    UG_Init(&gui, &Fbneodevice);
+-   UG_FontSelect(FONT_SourceHanSansCN_Medium_13X17);
++   UG_FontSelect(FONT_8X8);
+ 
+    /* create a single window with no buttons */
+    UG_WindowCreate(&gui_window, gui_objbuf_wnd, UGUI_MAX_OBJECTS, gui_window_callback);
+--- a/src/burner/libretro/retro_cdemu.cpp
++++ b/src/burner/libretro/retro_cdemu.cpp
+@@ -6,9 +6,7 @@
+ #include "cd_interface.h"
+ #include "burner.h"
+ #include "burnint.h"
+-#ifdef INCLUDE_CHD_SUPPORT
+ #include "cd_chd.h"
+-#endif
+ 
+ // libretro wrapper for dprint function
+ 

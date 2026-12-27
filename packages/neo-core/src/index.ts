@@ -79,7 +79,23 @@ export interface NeoCoreOptions {
   region?: NeoRegion;
   /** Optional stage callback for diagnostics only; must not change core state. */
   onStage?: (stage: NeoStage) => void;
+  /** Emit FBNeo's raw XRGB8888 frame (bytes B,G,R,X) instead of converting to RGBA in WASM. */
+  rawOutput?: boolean;
+  /** Audio interpolation quality: quality (default, 4-point) or performance (disabled). */
+  audioInterpolation?: NeoAudioInterpolation;
+  /** Preferred core output sample rate (44100 default, or 48000). */
+  audioSampleRate?: NeoAudioSampleRate;
+  /** Fixed frameskip: 0 renders every frame (default), N renders one of every N+1 frames. */
+  frameskip?: number;
+  /** Audio emulation/output switch; disabled skips FBNeo sound rendering entirely. */
+  audioEnabled?: boolean;
+  /** Use 32-bit FBNeo color depth (XRGB8888); disable for faster RGB565 frame rendering. */
+  colorDepth32?: boolean;
 }
+
+export type NeoAudioInterpolation = 'quality' | 'performance';
+export type NeoAudioSampleRate = 44_100 | 48_000;
+export type NeoFrameFormat = 'rgba8888' | 'xrgb8888' | 'rgb565';
 
 export interface NeoRomLoadOptions {
   /** MAME/FBNeo ROM set name (for example `mslug` or `twinspri`). */
@@ -147,6 +163,17 @@ interface NeoWasmExports {
   neo_wasm_framebuffer_len(): number;
   neo_wasm_framebuffer_width(): number;
   neo_wasm_framebuffer_height(): number;
+  neo_wasm_framebuffer_is_raw(): number;
+  neo_wasm_frame_video_updated(): number;
+  neo_wasm_set_frameskip(skip: number): number;
+  neo_wasm_set_video_enabled(enabled: number): number;
+  neo_wasm_set_audio_enabled(enabled: number): number;
+  neo_wasm_set_color_depth32(enabled: number): number;
+  neo_wasm_framebuffer_is_raw(): number;
+  neo_wasm_framebuffer_format(): number;
+  neo_wasm_set_raw_output(enabled: number): number;
+  neo_wasm_set_audio_interpolation(mode: number): number;
+  neo_wasm_set_audio_sample_rate(sampleRate: number): number;
   neo_wasm_audio_ptr(): number;
   neo_wasm_audio_len(): number;
   neo_wasm_audio_sample_rate(): number;
@@ -173,17 +200,42 @@ export class NeoCore {
   private wasm: NeoWasmExports | null = null;
   private frameBuffer = new Uint8Array(NEO_SCREEN_WIDTH * NEO_SCREEN_HEIGHT * BYTES_PER_PIXEL);
   private audioSamples = new Int16Array(0);
+  /** Cached WASM typed-array views; recreated only when pointer/length/memory changes. */
+  private frameViewPointer = 0;
+  private frameViewLength = 0;
+  private audioViewPointer = 0;
+  private audioViewLength = 0;
+  private width = NEO_SCREEN_WIDTH;
+  private height = NEO_SCREEN_HEIGHT;
   private audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
   private frameNumber = 0;
   private system: NeoSystem = 'unknown';
   private loaded = false;
   private pendingSystem: 'aes' | 'mvs';
   private pendingRegion: NeoRegion;
+  private rawOutput: boolean;
+  private audioInterpolation: NeoAudioInterpolation;
+  private audioSampleRateTarget: NeoAudioSampleRate;
+  private frameskip: number;
+  private videoEnabled = true;
+  private audioEnabled = true;
+  private colorDepth32 = true;
+  private frameFormat: NeoFrameFormat = 'rgba8888';
+  private rawFrameActive = false;
+  private videoUpdated = false;
 
   constructor(options: NeoCoreOptions) {
     this.options = options;
     this.pendingSystem = options.system ?? 'aes';
     this.pendingRegion = options.region ?? 'us';
+    this.rawOutput = options.rawOutput === true;
+    this.audioInterpolation = options.audioInterpolation === 'performance'
+      ? 'performance'
+      : 'quality';
+    this.audioSampleRateTarget = options.audioSampleRate === 48_000 ? 48_000 : 44_100;
+    this.frameskip = normalizeFrameskip(options.frameskip ?? 0);
+    this.audioEnabled = options.audioEnabled !== false;
+    this.colorDepth32 = options.colorDepth32 !== false;
   }
 
   /** Instantiate and initialize FBNeo; repeated calls return immediately. */
@@ -196,8 +248,122 @@ export class NeoCore {
     this.wasm._initialize?.();
     this.wasm.neo_wasm_init();
     this.applyConfig();
+    this.applyRuntimeOptions();
     this.resetRuntimeState('unknown');
     this.options.onStage?.('wasm-ready');
+  }
+
+  /**
+   * Toggle raw frame output (XRGB8888, memory bytes B,G,R,X).
+   * When enabled, `getFrameBuffer()` returns the core's own buffer without a
+   * channel conversion; callers must swap R/B when sampling the frame texture.
+   * Can be changed at any time.
+   */
+  setRawFrameOutput(enabled: boolean): void {
+    this.rawOutput = enabled === true;
+    if (this.wasm) {
+      const status = this.wasm.neo_wasm_set_raw_output(this.rawOutput ? 1 : 0);
+      if (status !== STATUS.OK) {
+        throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo failed to set raw output: ${status}`);
+      }
+    }
+  }
+
+  /** Return whether the latest frame is raw XRGB8888 instead of converted RGBA8888. */
+  isRawFrameActive(): boolean {
+    return this.rawFrameActive;
+  }
+
+  /**
+   * Set fixed frameskip: 0 renders every frame, N renders one of every N+1 frames.
+   * Skipped frames still advance emulation and audio; `runFrame` reports
+   * `videoUpdated: false` and keeps the previous framebuffer contents.
+   */
+  setFrameskip(skip: number): void {
+    const normalized = normalizeFrameskip(skip);
+    if (normalized !== skip) {
+      throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo invalid frameskip: ${String(skip)}`);
+    }
+    this.frameskip = normalized;
+    if (this.wasm) {
+      const status = this.wasm.neo_wasm_set_frameskip(this.frameskip);
+      if (status !== STATUS.OK) {
+        throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo failed to set frameskip: ${status}`);
+      }
+    }
+  }
+
+  /** Return the byte layout of the latest `getFrameBuffer()` contents. */
+  getFrameFormat(): NeoFrameFormat {
+    return this.frameFormat;
+  }
+
+  /**
+   * Toggle video rendering in the core.
+   * Disabled frames still advance CPU and audio, keep the previous framebuffer
+   * and report `videoUpdated: false` from `runFrame`.
+   */
+  setVideoEnabled(enabled: boolean): void {
+    this.videoEnabled = enabled === true;
+    if (this.wasm) {
+      const status = this.wasm.neo_wasm_set_video_enabled(this.videoEnabled ? 1 : 0);
+      if (status !== STATUS.OK) {
+        throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo failed to set video enabled: ${status}`);
+      }
+    }
+  }
+
+  /**
+   * 开关核心音频模拟与输出。
+   * 关闭后 FBNeo 跳过声音渲染且不产生 PCM 样本；重新开启后下一帧恢复输出。
+   */
+  setAudioEnabled(enabled: boolean): void {
+    this.audioEnabled = enabled !== false;
+    if (this.wasm) {
+      const status = this.wasm.neo_wasm_set_audio_enabled(this.audioEnabled ? 1 : 0);
+      if (status !== STATUS.OK) {
+        throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo failed to set audio enabled: ${status}`);
+      }
+    }
+  }
+
+  /** 返回核心 WASM 线性内存当前字节数；未初始化时返回 0。 */
+  getMemoryBytes(): number {
+    return this.wasm?.memory?.buffer?.byteLength ?? 0;
+  }
+
+  /** Select audio interpolation quality; must be called before `loadRom`. */
+  setAudioInterpolation(mode: NeoAudioInterpolation): void {
+    if (mode !== 'quality' && mode !== 'performance') {
+      throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo invalid audio interpolation: ${String(mode)}`);
+    }
+    if (this.loaded) {
+      throw new NeoCoreError('INVALID_ARGUMENT', 'Neo Geo audio interpolation must be set before loading a ROM');
+    }
+    this.audioInterpolation = mode;
+    if (this.wasm) {
+      const status = this.wasm.neo_wasm_set_audio_interpolation(mode === 'performance' ? 0 : 1);
+      if (status !== STATUS.OK) {
+        throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo failed to set audio interpolation: ${status}`);
+      }
+    }
+  }
+
+  /** Select the core audio output sample rate; must be called before `loadRom`. */
+  setAudioSampleRate(sampleRate: NeoAudioSampleRate): void {
+    if (sampleRate !== 44_100 && sampleRate !== 48_000) {
+      throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo invalid audio sample rate: ${String(sampleRate)}`);
+    }
+    if (this.loaded) {
+      throw new NeoCoreError('INVALID_ARGUMENT', 'Neo Geo audio sample rate must be set before loading a ROM');
+    }
+    this.audioSampleRateTarget = sampleRate;
+    if (this.wasm) {
+      const status = this.wasm.neo_wasm_set_audio_sample_rate(sampleRate);
+      if (status !== STATUS.OK) {
+        throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo failed to set audio sample rate: ${status}`);
+      }
+    }
   }
 
   /** Set AES/MVS; only allowed before loading a ROM. */
@@ -298,6 +464,9 @@ export class NeoCore {
 
     const system = this.readSystem();
     this.resetRuntimeState(system);
+    // The core may declare a different visible geometry after the ROM loads.
+    this.width = wasm.neo_wasm_framebuffer_width() || NEO_SCREEN_WIDTH;
+    this.height = wasm.neo_wasm_framebuffer_height() || NEO_SCREEN_HEIGHT;
     this.loaded = true;
     this.audioSampleRate = wasm.neo_wasm_audio_sample_rate();
     this.options.onStage?.('rom-ready');
@@ -331,10 +500,12 @@ export class NeoCore {
     const frameLength = wasm.neo_wasm_framebuffer_len();
     const width = wasm.neo_wasm_framebuffer_width();
     const height = wasm.neo_wasm_framebuffer_height();
+    const formatCode = wasm.neo_wasm_framebuffer_format();
+    const bytesPerPixel = formatCode === 2 ? 2 : BYTES_PER_PIXEL;
     if (
       width === 0
       || height === 0
-      || frameLength !== width * height * BYTES_PER_PIXEL
+      || frameLength !== width * height * bytesPerPixel
       || !framePointer
     ) {
       throw new NeoCoreError(
@@ -342,19 +513,22 @@ export class NeoCore {
         `Neo Geo invalid framebuffer: ${width}x${height} pointer=${framePointer} length=${frameLength}`,
       );
     }
-    this.frameBuffer = new Uint8Array(wasm.memory.buffer, framePointer, frameLength);
+    this.width = width;
+    this.height = height;
+    this.updateFrameView(wasm.memory.buffer, framePointer, frameLength);
+    this.rawFrameActive = wasm.neo_wasm_framebuffer_is_raw() === 1;
+    this.frameFormat = formatCode === 2 ? 'rgb565' : formatCode === 1 ? 'xrgb8888' : 'rgba8888';
+    this.videoUpdated = wasm.neo_wasm_frame_video_updated() === 1;
 
     const audioPointer = wasm.neo_wasm_audio_ptr();
     const audioLength = wasm.neo_wasm_audio_len();
-    this.audioSamples = audioPointer && audioLength > 0
-      ? new Int16Array(wasm.memory.buffer, audioPointer, audioLength)
-      : new Int16Array(0);
-    this.audioSampleRate = wasm.neo_wasm_audio_sample_rate();
+    this.updateAudioView(wasm.memory.buffer, audioPointer, audioLength);
+    this.audioSampleRate = wasm.neo_wasm_audio_sample_rate() || this.audioSampleRate;
     this.frameNumber += 1;
     const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
     return {
       frameNumber: this.frameNumber,
-      videoUpdated: true,
+      videoUpdated: this.videoUpdated,
       width,
       height,
       audioFrameCount: this.audioSamples.length / AUDIO_CHANNELS,
@@ -377,11 +551,7 @@ export class NeoCore {
 
   /** Return the video dimensions declared for the current frame. */
   getVideoSize(): { width: number; height: number } {
-    if (!this.wasm) return { width: NEO_SCREEN_WIDTH, height: NEO_SCREEN_HEIGHT };
-    return {
-      width: this.wasm.neo_wasm_framebuffer_width(),
-      height: this.wasm.neo_wasm_framebuffer_height(),
-    };
+    return { width: this.width, height: this.height };
   }
 
   /** Return the current frame PCM sample rate and channel count. */
@@ -494,6 +664,17 @@ export class NeoCore {
     wasm.neo_wasm_set_region(REGION_CODE[this.pendingRegion]);
   }
 
+  private applyRuntimeOptions(): void {
+    const wasm = this.requireWasm();
+    wasm.neo_wasm_set_raw_output(this.rawOutput ? 1 : 0);
+    wasm.neo_wasm_set_audio_interpolation(this.audioInterpolation === 'performance' ? 0 : 1);
+    wasm.neo_wasm_set_audio_sample_rate(this.audioSampleRateTarget);
+    wasm.neo_wasm_set_frameskip(this.frameskip);
+    wasm.neo_wasm_set_video_enabled(this.videoEnabled ? 1 : 0);
+    wasm.neo_wasm_set_audio_enabled(this.audioEnabled ? 1 : 0);
+    wasm.neo_wasm_set_color_depth32(this.colorDepth32 ? 1 : 0);
+  }
+
   private readSystem(): NeoSystem {
     const wasm = this.requireWasm();
     const code = wasm.neo_wasm_system_type();
@@ -505,9 +686,48 @@ export class NeoCore {
   private resetRuntimeState(system: NeoSystem): void {
     this.system = system;
     this.frameNumber = 0;
+    this.width = NEO_SCREEN_WIDTH;
+    this.height = NEO_SCREEN_HEIGHT;
+    this.rawFrameActive = false;
+    this.frameFormat = 'rgba8888';
+    this.videoUpdated = false;
     this.frameBuffer = new Uint8Array(NEO_SCREEN_WIDTH * NEO_SCREEN_HEIGHT * BYTES_PER_PIXEL);
+    this.frameViewPointer = 0;
+    this.frameViewLength = 0;
     this.audioSamples = new Int16Array(0);
+    this.audioViewPointer = 0;
+    this.audioViewLength = 0;
     this.audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
+  }
+
+  /** Rebuild the framebuffer view only when the WASM memory, pointer or length changed. */
+  private updateFrameView(memory: ArrayBuffer, pointer: number, length: number): void {
+    if (
+      this.frameBuffer.buffer === memory
+      && this.frameViewPointer === pointer
+      && this.frameViewLength === length
+    ) return;
+    this.frameViewPointer = pointer;
+    this.frameViewLength = length;
+    this.frameBuffer = new Uint8Array(memory, pointer, length);
+  }
+
+  /** Rebuild the PCM view only when the WASM memory, pointer or length changed. */
+  private updateAudioView(memory: ArrayBuffer, pointer: number, length: number): void {
+    if (!pointer || length <= 0) {
+      if (this.audioSamples.length !== 0) this.audioSamples = new Int16Array(0);
+      this.audioViewPointer = 0;
+      this.audioViewLength = 0;
+      return;
+    }
+    if (
+      this.audioSamples.buffer === memory
+      && this.audioViewPointer === pointer
+      && this.audioViewLength === length
+    ) return;
+    this.audioViewPointer = pointer;
+    this.audioViewLength = length;
+    this.audioSamples = new Int16Array(memory, pointer, length);
   }
 
   private requireWasm(): NeoWasmExports {
@@ -545,6 +765,16 @@ export class NeoCore {
       'neo_wasm_framebuffer_len',
       'neo_wasm_framebuffer_width',
       'neo_wasm_framebuffer_height',
+      'neo_wasm_framebuffer_is_raw',
+      'neo_wasm_frame_video_updated',
+      'neo_wasm_set_frameskip',
+      'neo_wasm_set_video_enabled',
+      'neo_wasm_set_audio_enabled',
+      'neo_wasm_set_color_depth32',
+      'neo_wasm_framebuffer_format',
+      'neo_wasm_set_raw_output',
+      'neo_wasm_set_audio_interpolation',
+      'neo_wasm_set_audio_sample_rate',
       'neo_wasm_audio_ptr',
       'neo_wasm_audio_len',
       'neo_wasm_audio_sample_rate',
@@ -631,6 +861,13 @@ export function createNeoWasmImports(
       proc_exit: noop,
     },
   };
+}
+
+function normalizeFrameskip(skip: number): number {
+  if (!Number.isInteger(skip) || skip < 0 || skip > 5) {
+    throw new NeoCoreError('INVALID_ARGUMENT', `Neo Geo invalid frameskip: ${String(skip)}`);
+  }
+  return skip;
 }
 
 function encodeAscii(text: string): Uint8Array {

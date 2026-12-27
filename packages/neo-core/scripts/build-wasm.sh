@@ -64,12 +64,22 @@ patch -p1 -d "$STAGE" < "$PACKAGE/third_party/fbneo/emscripten-memory-archive.pa
     src/burn/drv/neogeo/d_neogeo.cpp
 )
 
+# Neo Geo cartridge games never use MAME .lay artwork; replace the artwork
+# module with a tiny no-op stub so the SVG/PNG renderer is dead-code eliminated.
+cp "$PACKAGE/native/neo_artwork_stub.cpp" "$STAGE/src/burn/burn_artwork.cpp"
+
+# Remove any archive from a previous build so objects from a different subset
+# or feature set never linger inside the static archive.
+rm -f "$STAGE/src/burner/libretro/libfbneo_neogeo.a"
+
 JOBS="${JOBS:-4}"
-make -C "$STAGE/src/burner/libretro" -j"$JOBS" \
+# Link-time optimization shrinks hot interpreter loops (~16% faster under
+# WeChat's non-JIT JSC) even though it slightly enlarges the artifact.
+CFLAGS="-flto" CXXFLAGS="-flto" make -C "$STAGE/src/burner/libretro" -j"$JOBS" \
   platform=emscripten SUBSET=neogeo \
   CC=emcc CXX=em++ LD=em++ AR=emar \
   TARGET=libfbneo_neogeo.a \
-  EXTERNAL_ZLIB=0 INCLUDE_7Z_SUPPORT=0 INCLUDE_CHD_SUPPORT=1 \
+  EXTERNAL_ZLIB=0 INCLUDE_7Z_SUPPORT=0 INCLUDE_CHD_SUPPORT=0 \
   all
 
 # libretro-common objects normally supplied by a static-linking libretro
@@ -108,32 +118,52 @@ for f in "${LR_SOURCES[@]}"; do
     continue
   fi
   echo "CC  $f"
-  emcc -c -O3 -DNDEBUG -D__LIBRETRO__ -DLSB_FIRST -std=gnu99 \
+  emcc -c -O3 -flto -DNDEBUG -D__LIBRETRO__ -DLSB_FIRST -std=gnu99 \
     "${LR_INC[@]}" "$STAGE/src/burner/libretro/$f" -o "$obj"
 done
 
+# unzip.c still supports ZSTD-compressed ZIP entries; keep the decompressor
+# even though the CHD container backend is stubbed out.
+echo "CC  dep/libs/zstd/zstddeclib.c"
+emcc -c -O3 -flto -DNDEBUG -D__LIBRETRO__ -DLSB_FIRST -std=gnu99 \
+  -I"$STAGE/src/dep/libs/zstd" \
+  "$STAGE/src/dep/libs/zstd/zstddeclib.c" -o "$BUILD/zstd.o"
+
 echo "CXX native/neo_wasm.cpp"
-em++ -O3 -std=gnu++17 -D__LIBRETRO__ -DSUPPORT_SPLIT_DRIVER -DBUILD_NEOGEO -DLSB_FIRST \
+em++ -O3 -flto -std=gnu++17 -D__LIBRETRO__ -DSUPPORT_SPLIT_DRIVER -DBUILD_NEOGEO -DLSB_FIRST \
   -I"$STAGE/src/burner/libretro" \
   -I"$STAGE/src/burner/libretro/libretro-common/include" \
   -I"$STAGE/src/burn" \
   -I"$STAGE/src/burner" \
   -c "$PACKAGE/native/neo_wasm.cpp" -o "$BUILD/neo_wasm.o"
 
-EXPORTS='["_malloc","_free","_neo_wasm_init","_neo_wasm_dispose","_neo_wasm_set_system","_neo_wasm_set_region","_neo_wasm_load_rom","_neo_wasm_reset","_neo_wasm_set_player_buttons","_neo_wasm_run_frame","_neo_wasm_framebuffer_ptr","_neo_wasm_framebuffer_len","_neo_wasm_framebuffer_width","_neo_wasm_framebuffer_height","_neo_wasm_audio_ptr","_neo_wasm_audio_len","_neo_wasm_audio_sample_rate","_neo_wasm_audio_channels","_neo_wasm_system_type","_neo_wasm_frame_rate_milli","_neo_wasm_capture_state","_neo_wasm_state_ptr","_neo_wasm_state_len","_neo_wasm_restore_state","_neo_wasm_battery_ptr","_neo_wasm_battery_len","_neo_wasm_load_battery","_neo_wasm_error_ptr","_neo_wasm_error_len"]'
+# CHD CD images are unsupported in this cartridge-only build; the stub replaces
+# cd_chd.cpp/libchdr so zstd/lzma/FLAC code is never linked.
+echo "CXX native/neo_chd_stub.cpp"
+em++ -O3 -flto -std=gnu++17 -D__LIBRETRO__ -DSUPPORT_SPLIT_DRIVER -DBUILD_NEOGEO -DLSB_FIRST \
+  -I"$STAGE/src/burner/libretro" \
+  -I"$STAGE/src/burner/libretro/libretro-common/include" \
+  -I"$STAGE/src/burn" \
+  -I"$STAGE/src/burner" \
+  -I"$STAGE/src/intf" \
+  -c "$PACKAGE/native/neo_chd_stub.cpp" -o "$BUILD/neo_chd_stub.o"
 
-em++ -O3 -std=gnu++17 --no-entry \
+EXPORTS='["_malloc","_free","_neo_wasm_init","_neo_wasm_dispose","_neo_wasm_set_system","_neo_wasm_set_region","_neo_wasm_load_rom","_neo_wasm_reset","_neo_wasm_set_player_buttons","_neo_wasm_run_frame","_neo_wasm_framebuffer_ptr","_neo_wasm_framebuffer_len","_neo_wasm_framebuffer_width","_neo_wasm_framebuffer_height","_neo_wasm_framebuffer_is_raw","_neo_wasm_audio_ptr","_neo_wasm_audio_len","_neo_wasm_audio_sample_rate","_neo_wasm_audio_channels","_neo_wasm_system_type","_neo_wasm_frame_rate_milli","_neo_wasm_capture_state","_neo_wasm_state_ptr","_neo_wasm_state_len","_neo_wasm_restore_state","_neo_wasm_battery_ptr","_neo_wasm_battery_len","_neo_wasm_load_battery","_neo_wasm_error_ptr","_neo_wasm_error_len","_neo_wasm_set_raw_output","_neo_wasm_set_audio_interpolation","_neo_wasm_set_audio_sample_rate","_neo_wasm_set_frameskip","_neo_wasm_frame_video_updated","_neo_wasm_set_video_enabled","_neo_wasm_set_audio_enabled","_neo_wasm_set_color_depth32","_neo_wasm_framebuffer_format"]'
+
+em++ -O3 -flto -std=gnu++17 --no-entry \
   -sSTANDALONE_WASM=1 \
   -sWASM=1 \
   -sFILESYSTEM=0 \
   -sALLOW_MEMORY_GROWTH=1 \
-  -sINITIAL_MEMORY=67108864 \
-  -sMAXIMUM_MEMORY=1073741824 \
+  -sINITIAL_MEMORY=33554432 \
+  -sMAXIMUM_MEMORY=536870912 \
   -sSTACK_SIZE=4194304 \
   -sSUPPORT_LONGJMP=0 \
   -sERROR_ON_UNDEFINED_SYMBOLS=1 \
   -sEXPORTED_FUNCTIONS="$EXPORTS" \
   "$BUILD/neo_wasm.o" \
+  "$BUILD/neo_chd_stub.o" \
+  "$BUILD/zstd.o" \
   "$BUILD"/lr-common/*.o \
   "$STAGE/src/burner/libretro/libfbneo_neogeo.a" \
   -lm \

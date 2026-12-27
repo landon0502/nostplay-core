@@ -84,10 +84,18 @@ const pcm = core.getAudioSamples();     // S16 interleaved stereo
 
 ### Screens
 
-FBNeo's default Neo Geo output is cropped to the `304 x 224` visible area in
-RGBA8888 (`NEO_SCREEN_WIDTH x NEO_SCREEN_HEIGHT`). Scale it on the host
-(typically 4:3 or integer scaling). `getVideoSize()` reports the live
-dimensions declared by the core.
+FBNeo's default Neo Geo output is cropped to the `304 x 224` visible area and
+converted to RGBA8888 by default (`NEO_SCREEN_WIDTH x NEO_SCREEN_HEIGHT`).
+Scale it on the host (typically 4:3 or integer scaling). `getVideoSize()`
+reports the live dimensions declared by the core.
+
+Performance-sensitive hosts can enable raw frame output with
+`new NeoCore({ rawOutput: true })` or `setRawFrameOutput(true)` at runtime.
+`getFrameBuffer()` then points directly at FBNeo's XRGB8888 frame buffer
+(memory bytes `B,G,R,X`) with no channel conversion; swap R/B in the shader or
+sampler. `getFrameFormat()` / `isRawFrameActive()` report the current layout.
+If the core falls back to a 16-bit pixel format it still converts and returns
+RGBA8888.
 
 ### Input
 
@@ -106,9 +114,21 @@ layout (`A/B/C/D` -> RetroPad `B/A/Y/X`).
 
 FBNeo reports Neo Geo timing at about `59.18` fps (both AES and MVS profiles).
 Use `getFrameRate()` with a timestamp accumulator rather than a fixed 60 Hz
-timer. Audio is stereo interleaved S16 PCM configured for 44.1 kHz; FBNeo's
-libretro timing reports roughly 44,089 Hz for 745 samples/frame at 59.18 fps,
-so use `getAudioFormat().sampleRate` / `frame.audioSampleRate` when resampling.
+timer. Audio is stereo interleaved S16 PCM configured for 44.1 kHz by default;
+`new NeoCore({ audioSampleRate: 48000 })` or `setAudioSampleRate(48000)` selects
+48 kHz before loading a ROM. FBNeo's libretro timing reports roughly 44,089 Hz
+for 745 samples/frame at 59.18 fps, so use `getAudioFormat().sampleRate` /
+`frame.audioSampleRate` when resampling.
+
+Audio interpolation can be disabled before loading a ROM with
+`new NeoCore({ audioInterpolation: 'performance' })` or
+`setAudioInterpolation('performance')` (default `'quality'`: 4-point 3rd order
+FM interpolation). Disabling interpolation reduces per-frame CPU cost.
+
+For heavy render workloads, `new NeoCore({ frameskip: 1 })` or
+`setFrameskip(1)` enables fixed frameskip: skipped frames still advance CPU and
+audio while keeping the previous picture, and `frame.videoUpdated` is `false`
+so hosts can skip redundant texture uploads.
 
 ### Savestates and battery saves
 
@@ -158,11 +178,12 @@ memory = instance.exports.memory as WebAssembly.Memory;
 const core = new NeoCore({ instantiate: async () => instance });
 ```
 
-`neo.wasm` is a standalone, single-threaded, software-rendered WASM
-(`STANDALONE_WASM=1`, `FILESYSTEM=0`, no pthreads/SharedArrayBuffer). It uses
-WASM memory growth: initial 64 MiB, maximum 1 GiB. The WASM is about 7.4 MB;
-Neo Geo ROM ZIPs are commonly tens of megabytes and are decompressed into WASM
-linear memory, so verify available memory on target devices. The import object
+`neo.wasm` is a standalone, single-threaded, software-rendered WASM built with
+LTO (`STANDALONE_WASM=1`, `FILESYSTEM=0`, no pthreads/SharedArrayBuffer). It
+uses WASM memory growth: initial 32 MiB, maximum 512 MiB. The WASM is about
+3.6 MB (artwork/SVG and the large CJK font are trimmed out); Neo Geo ROM ZIPs
+are commonly tens of megabytes and are decompressed into WASM linear memory,
+so verify available memory on target devices. The import object
 includes guard stubs for unused Emscripten/plutosvg exception bridge imports;
 normal emulation never calls them.
 
@@ -173,7 +194,13 @@ normal emulation never calls them.
   CD is not exposed in this ABI).
 - `runFrame` synchronously advances one frame and accepts P1/P2 input masks.
 - `getFrameBuffer` returns RGBA8888 bytes at `getVideoSize()` (normally
-  304x224).
+  304x224); with `rawOutput` enabled on XRGB8888 cores it exposes the core's
+  raw BGRX buffer without conversion (see `getFrameFormat()`).
+- `setRawFrameOutput`, `setFrameskip`, and `setVideoEnabled` can be toggled at
+  runtime; `setAudioEnabled(false)` hard-disables FBNeo sound rendering.
+- `colorDepth32: false` uses FBNeo RGB565 rendering (`getFrameFormat()` returns
+  `rgb565`), halving framebuffer writes and texture upload size.
+- `getMemoryBytes()` reports the current WASM linear memory size.
 - `getAudioSamples` returns signed 16-bit interleaved stereo PCM at
   `getAudioFormat().sampleRate`.
 - Frame and audio views are invalidated by the next `runFrame`.

@@ -24,6 +24,10 @@ extern "C" {
 #include "state.h"
 }
 
+// FBNeo libretro frameskip globals (defined in retro_common.cpp).
+extern UINT32 nFrameskip;
+extern UINT32 nFrameskipType;
+
 namespace {
 
 enum NeoWasmStatus {
@@ -66,9 +70,12 @@ constexpr size_t kMemcardSize = 0x20000;
 constexpr size_t kBatterySize = kNvramSize + kMemcardSize;
 constexpr size_t kMaxErrorBytes = 8192;
 
+// Archives are backed by the caller-owned buffers passed into load_rom; they stay
+// alive until that function returns and are not copied into a second WASM heap block.
 struct MemoryArchive {
   std::string name;
-  std::vector<uint8_t> data;
+  const uint8_t* data = nullptr;
+  size_t size = 0;
 };
 
 struct NeoWasmState {
@@ -76,6 +83,21 @@ struct NeoWasmState {
   bool loaded = false;
   int system = NEO_WASM_SYSTEM_AES;
   int region = NEO_WASM_REGION_US;
+  // 0 = performance (audio interpolation disabled), 1 = quality (4-point interpolation).
+  int audioInterpolation = 1;
+  // FBNeo core option `fbneo-samplerate`; only 44100 or 48000 are supported.
+  int audioSampleRateTarget = 44100;
+  bool rawOutput = false;
+  // FBNeo 内部颜色深度：true 输出 XRGB8888，false 输出 RGB565 原始帧以降低渲染带宽。
+  bool colorDepth32 = true;
+  const uint8_t* rawFrame = nullptr;
+  uint32_t rawFramePitch = 0;
+  bool rawFrameValid = false;
+  bool videoEnabled = true;
+  bool audioEnabled = true;
+  bool videoUpdated = false;
+  // 0 = render every frame, N > 0 = render every (N + 1)th frame.
+  int frameskip = 0;
   uint32_t buttons[2] = {0, 0};
   unsigned width = kDefaultScreenWidth;
   unsigned height = kDefaultScreenHeight;
@@ -168,10 +190,8 @@ bool getVariable(const char* key, const char** value) {
     const char* key;
     const char* value;
   } fixed[] = {
-    { "fbneo-allow-depth-32", "enabled" },
     { "fbneo-memcard-mode", "shared" },
     { "fbneo-allow-patched-romsets", "disabled" },
-    { "fbneo-samplerate", "44100" },
     { "fbneo-hiscores", "disabled" },
     { "fbneo-sample-interpolation", "4-point 3rd order" },
     { "fbneo-fm-interpolation", "4-point 3rd order" },
@@ -183,8 +203,24 @@ bool getVariable(const char* key, const char** value) {
     { "fbneo-cpu-speed-adjust", "100%" },
     { "fbneo-diagnostic-input", "None" },
   };
+  if (strcmp(key, "fbneo-allow-depth-32") == 0) {
+    *value = gState.colorDepth32 ? "enabled" : "disabled";
+    return true;
+  }
   if (strcmp(key, "fbneo-neogeo-mode") == 0) {
     *value = neoModeOption();
+    return true;
+  }
+  if (strcmp(key, "fbneo-samplerate") == 0) {
+    *value = gState.audioSampleRateTarget == 48000 ? "48000" : "44100";
+    return true;
+  }
+  if (strcmp(key, "fbneo-sample-interpolation") == 0) {
+    *value = gState.audioInterpolation == 0 ? "disabled" : "4-point 3rd order";
+    return true;
+  }
+  if (strcmp(key, "fbneo-fm-interpolation") == 0) {
+    *value = gState.audioInterpolation == 0 ? "disabled" : "4-point 3rd order";
     return true;
   }
   for (const auto& item : fixed) {
@@ -228,7 +264,13 @@ bool RETRO_CALLCONV environmentCallback(unsigned cmd, void* data) {
     }
     case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: {
       if (!data) return false;
-      *static_cast<int*>(data) = 3;
+      // Bit 0 = video enabled, bit 1 = audio enabled, bit 3 = hard disable audio.
+      // 静音/无音频输出时使用 hard disable，让 FBNeo 直接跳过声音模拟（pBurnSoundOut = NULL）。
+      int flags = 0;
+      if (gState.videoEnabled) flags |= 1;
+      if (gState.audioEnabled) flags |= 2;
+      else flags |= 8;
+      *static_cast<int*>(data) = flags;
       return true;
     }
     case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE: {
@@ -311,50 +353,71 @@ void RETRO_CALLCONV videoRefreshCallback(
   if (width > kMaxScreenWidth || height > kMaxScreenHeight) return;
   gState.width = width;
   gState.height = height;
+  gState.videoUpdated = true;
+  const uint8_t* src = static_cast<const uint8_t*>(data);
+  // Raw output hands the core-owned BGRX buffer straight to JS without a copy;
+  // callers must swizzle channels in their shader.
+  if (gState.rawOutput
+      && gState.pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888
+      && pitch == static_cast<size_t>(width) * 4) {
+    gState.rawFrame = src;
+    gState.rawFramePitch = static_cast<uint32_t>(pitch);
+    gState.rawFrameValid = true;
+    return;
+  }
+  // 16 位色深时直接把 FBNeo 的 RGB565 帧缓冲暴露给宿主，避免逐像素转换。
+  if (gState.rawOutput
+      && gState.pixelFormat == RETRO_PIXEL_FORMAT_RGB565
+      && pitch == static_cast<size_t>(width) * 2) {
+    gState.rawFrame = src;
+    gState.rawFramePitch = static_cast<uint32_t>(pitch);
+    gState.rawFrameValid = true;
+    return;
+  }
+  gState.rawFrameValid = false;
+  gState.rawFrame = nullptr;
+  gState.rawFramePitch = 0;
   const size_t size = static_cast<size_t>(width) * height * 4;
   if (gState.frame.size() != size) gState.frame.resize(size);
-  const uint8_t* src = static_cast<const uint8_t*>(data);
   uint8_t* dst = gState.frame.data();
   if (gState.pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
     for (unsigned y = 0; y < height; y++) {
       const uint32_t* row = reinterpret_cast<const uint32_t*>(src + y * pitch);
-      uint8_t* out = dst + static_cast<size_t>(y) * width * 4;
+      uint32_t* out = reinterpret_cast<uint32_t*>(
+          dst + static_cast<size_t>(y) * width * 4);
       for (unsigned x = 0; x < width; x++) {
         const uint32_t pixel = row[x];
-        out[x * 4 + 0] = static_cast<uint8_t>((pixel >> 16) & 0xff);
-        out[x * 4 + 1] = static_cast<uint8_t>((pixel >> 8) & 0xff);
-        out[x * 4 + 2] = static_cast<uint8_t>(pixel & 0xff);
-        out[x * 4 + 3] = 0xff;
+        // WASM is little-endian: pack BGRX input into one RGBA 32-bit store.
+        out[x] = ((pixel >> 16) & 0xffu)
+            | (pixel & 0xff00u)
+            | ((pixel & 0xffu) << 16)
+            | 0xff000000u;
       }
     }
   } else if (gState.pixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
     for (unsigned y = 0; y < height; y++) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(src + y * pitch);
-      uint8_t* out = dst + static_cast<size_t>(y) * width * 4;
+      uint32_t* out = reinterpret_cast<uint32_t*>(
+          dst + static_cast<size_t>(y) * width * 4);
       for (unsigned x = 0; x < width; x++) {
         const uint16_t pixel = row[x];
-        const uint8_t r = static_cast<uint8_t>(((pixel >> 11) & 0x1f) * 255 / 31);
-        const uint8_t g = static_cast<uint8_t>(((pixel >> 5) & 0x3f) * 255 / 63);
-        const uint8_t b = static_cast<uint8_t>((pixel & 0x1f) * 255 / 31);
-        out[x * 4 + 0] = r;
-        out[x * 4 + 1] = g;
-        out[x * 4 + 2] = b;
-        out[x * 4 + 3] = 0xff;
+        const uint32_t r = ((pixel >> 11) & 0x1f) * 255 / 31;
+        const uint32_t g = ((pixel >> 5) & 0x3f) * 255 / 63;
+        const uint32_t b = (pixel & 0x1f) * 255 / 31;
+        out[x] = r | (g << 8) | (b << 16) | 0xff000000u;
       }
     }
   } else {
     for (unsigned y = 0; y < height; y++) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(src + y * pitch);
-      uint8_t* out = dst + static_cast<size_t>(y) * width * 4;
+      uint32_t* out = reinterpret_cast<uint32_t*>(
+          dst + static_cast<size_t>(y) * width * 4);
       for (unsigned x = 0; x < width; x++) {
         const uint16_t pixel = row[x];
-        const uint8_t r = static_cast<uint8_t>(((pixel >> 10) & 0x1f) * 255 / 31);
-        const uint8_t g = static_cast<uint8_t>(((pixel >> 5) & 0x1f) * 255 / 31);
-        const uint8_t b = static_cast<uint8_t>((pixel & 0x1f) * 255 / 31);
-        out[x * 4 + 0] = r;
-        out[x * 4 + 1] = g;
-        out[x * 4 + 2] = b;
-        out[x * 4 + 3] = 0xff;
+        const uint32_t r = ((pixel >> 10) & 0x1f) * 255 / 31;
+        const uint32_t g = ((pixel >> 5) & 0x1f) * 255 / 31;
+        const uint32_t b = (pixel & 0x1f) * 255 / 31;
+        out[x] = r | (g << 8) | (b << 16) | 0xff000000u;
       }
     }
   }
@@ -412,6 +475,9 @@ void unloadGame() {
     retro_unload_game();
   }
   gState.loaded = false;
+  gState.rawFrame = nullptr;
+  gState.rawFramePitch = 0;
+  gState.rawFrameValid = false;
   gState.archives.clear();
   gState.frame.clear();
   gState.state.clear();
@@ -483,9 +549,9 @@ int fbneo_wasm_archive_lookup(const char* path, const unsigned char** data, unsi
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
   }
   for (const auto& archive : gState.archives) {
-    if (archive.name == name && !archive.data.empty()) {
-      *data = archive.data.data();
-      *length = static_cast<unsigned int>(archive.data.size());
+    if (archive.name == name && archive.data && archive.size > 0) {
+      *data = archive.data;
+      *length = static_cast<unsigned int>(archive.size);
       return 1;
     }
   }
@@ -509,6 +575,8 @@ void neo_wasm_init(void) {
   retro_set_input_poll(inputPollCallback);
   retro_set_input_state(inputStateCallback);
   retro_init();
+  nFrameskipType = 0;
+  nFrameskip = 1;
   gState.initialized = true;
 }
 
@@ -563,11 +631,13 @@ int neo_wasm_load_rom(const uint8_t* romData, size_t romLength,
   gState.archives.clear();
   MemoryArchive romArchive;
   romArchive.name = set;
-  romArchive.data.assign(romData, romData + romLength);
+  romArchive.data = romData;
+  romArchive.size = romLength;
   gState.archives.push_back(std::move(romArchive));
   MemoryArchive biosArchive;
   biosArchive.name = "neogeo";
-  biosArchive.data.assign(biosData, biosData + biosLength);
+  biosArchive.data = biosData;
+  biosArchive.size = biosLength;
   gState.archives.push_back(std::move(biosArchive));
 
   gState.buttons[0] = 0;
@@ -606,6 +676,11 @@ int neo_wasm_load_rom(const uint8_t* romData, size_t romLength,
   gState.frame.assign(static_cast<size_t>(gState.width) * gState.height * 4, 0);
   gState.loaded = true;
   gState.archives.clear();
+  // retro_load_game's check_variables() resets frameskip from options; restore our selection.
+  if (gState.frameskip > 0) {
+    nFrameskipType = 1;
+    nFrameskip = static_cast<UINT32>(gState.frameskip + 1);
+  }
   return NEO_WASM_OK;
 }
 
@@ -630,19 +705,88 @@ int neo_wasm_run_frame(void) {
   if (!gState.loaded) return NEO_WASM_ERR_NOT_LOADED;
   gState.audioPointer = 0;
   gState.audioLength = 0;
+  gState.videoUpdated = false;
   retro_run();
   if (!gState.loaded) return NEO_WASM_ERR_FRAME_FAILED;
   return NEO_WASM_OK;
 }
 
 uint32_t neo_wasm_framebuffer_ptr(void) {
+  if (gState.rawFrameValid && gState.rawFrame) {
+    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.rawFrame));
+  }
   return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.frame.data()));
 }
 uint32_t neo_wasm_framebuffer_len(void) {
+  if (gState.rawFrameValid) {
+    return static_cast<uint32_t>(gState.rawFramePitch * gState.height);
+  }
   return static_cast<uint32_t>(gState.frame.size());
 }
 uint32_t neo_wasm_framebuffer_width(void) { return gState.width; }
 uint32_t neo_wasm_framebuffer_height(void) { return gState.height; }
+int neo_wasm_framebuffer_is_raw(void) { return gState.rawFrameValid ? 1 : 0; }
+// 0 = converted RGBA8888, 1 = raw XRGB8888/BGRX, 2 = raw RGB565.
+int neo_wasm_framebuffer_format(void) {
+  if (!gState.rawFrameValid) return 0;
+  if (gState.pixelFormat == RETRO_PIXEL_FORMAT_RGB565) return 2;
+  return 1;
+}
+int neo_wasm_frame_video_updated(void) { return gState.videoUpdated ? 1 : 0; }
+
+int neo_wasm_set_frameskip(int skip) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  if (skip < 0 || skip > 5) return NEO_WASM_ERR_INVALID_ARGUMENT;
+  gState.frameskip = skip;
+  nFrameskipType = skip > 0 ? 1 : 0;  // 1 = fixed frameskip
+  nFrameskip = skip > 0 ? static_cast<UINT32>(skip + 1) : 1;
+  return NEO_WASM_OK;
+}
+
+int neo_wasm_set_video_enabled(int enabled) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  gState.videoEnabled = enabled != 0;
+  return NEO_WASM_OK;
+}
+
+int neo_wasm_set_audio_enabled(int enabled) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  gState.audioEnabled = enabled != 0;
+  return NEO_WASM_OK;
+}
+
+int neo_wasm_set_color_depth32(int enabled) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  gState.colorDepth32 = enabled != 0;
+  return NEO_WASM_OK;
+}
+
+int neo_wasm_set_raw_output(int enabled) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  gState.rawOutput = enabled != 0;
+  gState.rawFrame = nullptr;
+  gState.rawFramePitch = 0;
+  gState.rawFrameValid = false;
+  return NEO_WASM_OK;
+}
+
+int neo_wasm_set_audio_interpolation(int mode) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  if (gState.loaded) return NEO_WASM_ERR_INVALID_ARGUMENT;
+  if (mode != 0 && mode != 1) return NEO_WASM_ERR_INVALID_ARGUMENT;
+  gState.audioInterpolation = mode;
+  return NEO_WASM_OK;
+}
+
+int neo_wasm_set_audio_sample_rate(int sampleRate) {
+  if (!gState.initialized) return NEO_WASM_ERR_NOT_INITIALIZED;
+  if (gState.loaded) return NEO_WASM_ERR_INVALID_ARGUMENT;
+  if (sampleRate != 44100 && sampleRate != 48000) {
+    return NEO_WASM_ERR_INVALID_ARGUMENT;
+  }
+  gState.audioSampleRateTarget = sampleRate;
+  return NEO_WASM_OK;
+}
 
 uint32_t neo_wasm_audio_ptr(void) { return gState.audioPointer; }
 uint32_t neo_wasm_audio_len(void) { return gState.audioLength; }

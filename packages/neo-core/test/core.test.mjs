@@ -98,6 +98,16 @@ test('exports metadata and FBNeo ABI', async () => {
     'neo_wasm_battery_ptr',
     'neo_wasm_error_ptr',
     'neo_wasm_error_len',
+    'neo_wasm_set_raw_output',
+    'neo_wasm_set_audio_interpolation',
+    'neo_wasm_set_audio_sample_rate',
+    'neo_wasm_framebuffer_is_raw',
+    'neo_wasm_frame_video_updated',
+    'neo_wasm_set_frameskip',
+    'neo_wasm_set_video_enabled',
+    'neo_wasm_set_audio_enabled',
+    'neo_wasm_set_color_depth32',
+    'neo_wasm_framebuffer_format',
   ]) {
     assert.equal(typeof instance.exports[name], 'function', name);
   }
@@ -174,6 +184,25 @@ test('supports host-provided WXWebAssembly-style instantiate factory', async () 
     await core.initialize();
     assert.equal(core.getVideoSize().width, 304);
     assert.equal(core.getVideoSize().height, 224);
+    assert.equal(core.getFrameFormat(), 'rgba8888');
+    core.setRawFrameOutput(true);
+    core.setRawFrameOutput(false);
+    core.setAudioInterpolation('performance');
+    core.setAudioInterpolation('quality');
+    core.setAudioSampleRate(48_000);
+    core.setAudioSampleRate(44_100);
+    core.setFrameskip(1);
+    core.setFrameskip(0);
+    core.setVideoEnabled(false);
+    core.setVideoEnabled(true);
+    assert.throws(
+      () => core.setFrameskip(9),
+      (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
+    );
+    assert.throws(
+      () => core.setAudioSampleRate(22_050),
+      (error) => error instanceof NeoCoreError && error.code === 'INVALID_ARGUMENT',
+    );
   } finally {
     core.dispose();
   }
