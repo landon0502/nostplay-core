@@ -1,7 +1,7 @@
 {
   "name": "@nostplay/sfc-core",
-  "version": "1.0.1",
-  "description": "Host-agnostic PocketSNES (snes9x2002) WebAssembly runtime for Super Nintendo emulation.",
+  "version": "1.0.2",
+  "description": "Host-agnostic Snes9x 2005 WebAssembly runtime for Super Nintendo emulation.",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -13,16 +13,17 @@
       "default": "./dist/index.js"
     },
     "./wasm/snes.wasm": "./wasm/snes.wasm",
+    "./wasm/snes.wasm.br": "./wasm/snes.wasm.br",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "src",
-    "native",
-    "scripts",
+    "native/snes_wasm.c",
+    "scripts/clean.mjs",
+    "scripts/verify-package.mjs",
     "test",
     "wasm",
-    "third_party",
     "README.md",
     "README.zh-CN.md",
     "CHANGELOG.md",
@@ -42,7 +43,6 @@
     "clean": "node ./scripts/clean.mjs",
     "build": "tsc -p tsconfig.json",
     "test": "pnpm run build && node --test test/*.test.mjs",
-    "source:archive": "bash ./scripts/create-source-archive.sh",
     "verify:package": "node ./scripts/verify-package.mjs",
     "prepack": "pnpm run clean && pnpm run test",
     "prepublishOnly": "pnpm run verify:package"
@@ -50,8 +50,7 @@
   "keywords": [
     "snes",
     "super-nintendo",
-    "pocketsnes",
-    "snes9x2002",
+    "snes9x2005",
     "snes9x",
     "webassembly",
     "wasm",

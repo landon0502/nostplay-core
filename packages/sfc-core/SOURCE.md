@@ -5,117 +5,56 @@ This document identifies the source code for the object code distributed in
 
 ## Exact upstream revision
 
-- Upstream repository: <https://github.com/libretro/snes9x2002>
-- Commit: `42779d0fae5da7cb66a5fef21f504a079078d91a`
-- Commit tree: <https://github.com/libretro/snes9x2002/tree/42779d0fae5da7cb66a5fef21f504a079078d91a>
-- Upstream archive: <https://github.com/libretro/snes9x2002/archive/42779d0fae5da7cb66a5fef21f504a079078d91a.tar.gz>
-- Upstream project: PocketSNES / Snes9x 2002, a port of Snes9x 1.39 for
-  libretro (previously called PocketSNES), heavily optimized for low-power
-  devices.
-- Upstream license: the Snes9x license in the source headers (non-commercial
-  and personal use only; see `LICENSE` and `NOTICE.md`)
-- Bundled components: `libretro-common` (MIT)
+- Upstream repository: <https://github.com/libretro/snes9x2005>
+- Commit: `a79dfe9047e7fec58808aefe48ad2bf499c7af11`
+- Commit tree: <https://github.com/libretro/snes9x2005/tree/a79dfe9047e7fec58808aefe48ad2bf499c7af11>
+- Upstream archive: <https://github.com/libretro/snes9x2005/archive/a79dfe9047e7fec58808aefe48ad2bf499c7af11.tar.gz>
+- Upstream project: Snes9x 2005 (libretro core, based on Snes9x 1.43 and the
+  CATSFC/NDSSFC low-power line).
+- Upstream license: Snes9x license in `LICENSE` (non-commercial and personal
+  use only; see `LICENSE` and `NOTICE.md`), plus libretro-common (MIT).
 
-## Local modifications
+## Packaged runtime
 
-The local WebAssembly adapter is `native/snes_wasm.cpp`. It is compiled
-separately and linked against the upstream snes9x2002 core sources (including
-`libretro/libretro.c` and `libretro/libretro-common/streams/memory_stream.c`);
-the build stages a clean tree at the pinned revision and applies
-`third_party/snes9x2002/pocket-snes-wasm.patch` before compiling. The patch
-provides:
+`wasm/snes.wasm` is the Snes9x 2005 WebAssembly core exposing the reference
+`_analog_*` ABI used by the 红白街机厅 SFC runtime:
 
-- larger ROM buffer (`MAX_ROM_SIZE` 6 MiB -> 12 MiB) so 7/8 MiB ROMs such as
-  Tales of Phantasia, Star Ocean and Fire Emblem 4 load without truncation;
-- standard SNES PAL region detection (region codes 2..12 and 18) instead of
-  treating every byte >= 2 as PAL, which misdetected some Korean-patched
-  dumps with non-standard region bytes;
-- ExHiROM (8 MiB HiROM) support: chooses the valid header half, optionally
-  swaps the 4 MiB halves, maps the upper half to banks `00-7F` and the lower
-  half to banks `80-FF`, and skips the Tales mapping for ExHiROM titles.
+- `_analog_init`, `_analog_destroy`, `_analog_load_rom`, `_analog_run_frame`
+- `_analog_set_keys`, `_analog_set_keys2` (two-player input)
+- `_analog_framebuffer`, `_analog_width`, `_analog_height`, `_analog_stride`
+  (compact RGB565, stride equals current width)
+- `_analog_audio_sample_rate`, `_analog_audio_available`,
+  `_analog_audio_read` (32040 Hz stereo S16 PCM)
+- `_analog_save_state`, `_analog_save_state_without_battery`,
+  `_analog_state_buffer`, `_analog_state_size`, `_analog_load_state`
+- `_analog_save_battery`, `_analog_save_buffer`, `_analog_save_size`,
+  `_analog_load_battery`
+- `_analog_save_rtc`, `_analog_rtc_buffer`, `_analog_rtc_size`,
+  `_analog_load_rtc` (20-byte S-RTC / SPC7110 RTC battery memory)
+- `_analog_cheat_abi_version`, `_analog_cheats_apply`, `_analog_cheats_clear`,
+  `_analog_read_memory` (atomic Action Replay / Game Genie list)
+- `_analog_set_video_enabled`, `_analog_set_audio_enabled`,
+  `_analog_video_updated`, `_analog_reset`
 
-The adapter provides:
+The WASM module is built from the pinned Snes9x 2005 sources plus the local
+adapter in `native/snes_wasm.c` (compact RGB565 output, direct 32040Hz PCM ring,
+S-RTC/SPC7110 RTC memory and atomic cheat ABI) with `-O3`, function/data
+sections, `--gc-sections` and `--strip-all`. LTO is intentionally disabled
+because the LTO-inlined `_analog_load_rom` body triggers a WeChat device WASM
+compiler error (`compile[_analog_load_rom] failed: LEB encoded value overflow`).
+It imports `emscripten_date_now` and `emscripten_resize_heap` from `env`. The TypeScript wrapper in `src/index.ts`
+maps the exports and supplies the minimal host imports. The binary does not
+include ROMs, BIOS files or assets.
 
-- a minimal libretro frontend: RGB565 video conversion to RGBA8888 using
-  precomputed component lookup tables (an optional WASM SIMD128 path is kept
-  behind `__wasm_simd128__` but is not enabled in the compatible release
-  build), pre-reserved audio batch collection, two-player input mapping, and a
-  no-op log callback;
-- `snes_wasm_init` / `snes_wasm_dispose`: lifecycle;
-- `snes_wasm_load_rom`: in-memory `.sfc` / `.smc` loading through
-  `retro_load_game` (no filesystem or external BIOS required);
-- `snes_wasm_run_frame`: single-frame stepping via `retro_run`;
-- dynamic RGBA8888 framebuffer dimensions (`256x224` default, `256x239` with
-  overscan) and interleaved S16 stereo PCM at 32040 Hz;
-- region and frame-rate queries for NTSC/PAL scheduling (snes9x2002 timing:
-  NTSC ~59.9227 fps, PAL ~50.3197 fps);
-- save-state capture/restore through `retro_serialize` / `retro_unserialize`;
-- SRAM battery save capture/restore through `RETRO_MEMORY_SAVE_RAM`;
-- RTC save queries return `null` because the snes9x2002 libretro glue does not
-  expose `RETRO_MEMORY_RTC` (S-RTC state is still carried inside snapshots);
-- cheat ABI v1 (`snes_wasm_cheat_abi_version`, `snes_wasm_cheats_apply`,
-  `snes_wasm_cheats_clear`) validating Pro Action Replay / Game Genie codes
-  with `S9xProActionReplayToRaw` / `S9xGameGenieToRaw` before touching the
-  native list, then using `S9xAddCheat` / `S9xEnableCheat` /
-  `S9xDisableCheat` / `S9xDeleteCheats` / `S9xApplyCheats` (native limit
-  75 codes).
+The previous PocketSNES/snes9x2002 adapter files remain in the repository only
+for historical reference and are not part of the packaged runtime; `src/`,
+`native/snes_wasm.c` and `wasm/` are the current implementation.
 
-The build uses Emscripten with the flags documented in
-`scripts/build-wasm.sh`: `-O3 -DNDEBUG -flto`,
-`-ffunction-sections -fdata-sections`, `HAVE_STRINGS_H`, `HAVE_STDINT_H`,
-`HAVE_INTTYPES_H`, `__LIBRETRO__`, `USE_SA1`, `__OLD_RASTER_FX__`, `LAGFIX`,
-`-fomit-frame-pointer -fno-strict-aliasing`, and the upstream snes9x2002 C
-source list plus `libretro-common/streams/memory_stream.c`. The adapter is
-compiled with `-fno-exceptions -fno-rtti`. The final standalone WASM is linked
-with `-flto -Wl,--gc-sections` and uses `STANDALONE_WASM=1`, `FILESYSTEM=0`,
-`ALLOW_MEMORY_GROWTH=0`, `INITIAL_MEMORY=67108864`, `STACK_SIZE=1048576`,
-`SUPPORT_LONGJMP=0`, and an explicit export list. The release build
-intentionally omits `-msimd128` so WeChat device WebAssembly runtimes without
-SIMD128 support can still instantiate the module. No ROMs or BIOS files are
-part of the source or binary distribution.
+## Packaged binaries
 
-## Packaged binary
-
-- Artifact: `wasm/snes.wasm`
-- SHA-256: `a798ab82e754fd673eeaa45ff48dc6edc0b47b662127399ea2dd84f20b5358d8`
-- Size: 675260 bytes
-
-## Complete source archive for a release
-
-A distributor must attach the corresponding source archive to the same release
-page as the npm package. With a full Git checkout of the pinned upstream commit:
-
-```bash
-SNES9X2002_SOURCE_DIR=/path/to/snes9x2002 pnpm --filter @nostplay/sfc-core run source:archive
-```
-
-The command writes:
-
-```text
-release/nostplay-sfc-core-<version>-source.tar.gz
-release/nostplay-sfc-core-<version>-source.tar.gz.sha256
-```
-
-The archive contains the exact upstream tree at the pinned commit, the local
-adapter, local patch, build scripts, license files and package metadata. Keep
-this archive available for as long as the corresponding npm version is
-distributed.
-
-## Rebuild
-
-Run from `packages/sfc-core` (or prefix each command with
-`pnpm --filter @nostplay/sfc-core` from the workspace root):
-
-```bash
-EMSDK_DIR=/path/to/emsdk \
-SNES9X2002_SOURCE_DIR=/path/to/snes9x2002 \
-bash scripts/build-wasm.sh
-
-pnpm run build
-pnpm run test
-pnpm run verify:package
-```
-
-The source checkout must be at the exact commit above. The build script rejects
-a different commit when the checkout exposes Git metadata. The legacy
-`SNES_SOURCE_DIR` environment variable is still accepted as a fallback.
+- `wasm/snes.wasm`
+  - Size: 709,101 bytes
+  - SHA-256: `9664794d33a290cd4217128dd397e233c6378818716f23aed999f51faac99638`
+- `wasm/snes.wasm.br` (Brotli, quality 11)
+  - Size: 113,347 bytes
+  - SHA-256: `ca81800d2d51c9b1f2ef99298907485055f2ec66a1ee59c509310064e1c845d7`

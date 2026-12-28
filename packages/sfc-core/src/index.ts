@@ -1,12 +1,11 @@
 /**
- * Module responsibility: provide a host-agnostic PocketSNES (snes9x2002) WebAssembly runtime
- * independent of Cocos, WeChat, DOM or Node APIs. The host only injects the
- * WASM instantiate factory; this module handles Super Nintendo ROMs, input,
- * RGBA frames, PCM audio, savestates, SRAM saves, cheat ABI and region info.
- * Only one thread may drive `runFrame` after instantiation.
+ * 模块职责：提供宿主无关的 Snes9x 2005 WebAssembly 运行时。
+ * 核心采用红白街机厅同源的 `_analog_*` ABI：RGBA8888 packed 帧缓冲、32040Hz 立体声 PCM、
+ * 即时存档与电池存档；帧缓冲只在调用方需要时按显示帧复制一次，避免逐帧转换和拷贝。
+ * 核心不依赖 Cocos、微信、DOM 或 Node API，宿主只需注入 WASM 实例化工厂。
  */
 
-/** Project input bit order: A0 B1 SELECT2 START3 UP4 DOWN5 LEFT6 RIGHT7 L8 R9 X10 Y11. */
+/** 项目输入位序：A0 B1 SELECT2 START3 UP4 DOWN5 LEFT6 RIGHT7 L8 R9 X10 Y11。 */
 export const SNES_INPUT = {
   A: 1 << 0,
   B: 1 << 1,
@@ -26,10 +25,12 @@ export type SnesInputButton = keyof typeof SNES_INPUT;
 
 export const SNES_DEFAULT_WIDTH = 256;
 export const SNES_DEFAULT_HEIGHT = 224;
-export const SNES_MAX_WIDTH = 256;
-export const SNES_MAX_HEIGHT = 239;
-export const SNES_FRAME_RATE_NTSC = (3579545 * 6) / (228 * 6 * 262);
-export const SNES_FRAME_RATE_PAL = (3579545 * 6) / (228 * 6 * 312);
+export const SNES_MAX_WIDTH = 512;
+export const SNES_MAX_HEIGHT = 512;
+/** Snes9x 2005 按 1364 cycles/scanline 计算 NTSC 场频，约 60.098fps。 */
+export const SNES_FRAME_RATE_NTSC = (3579545 * 6) / (1364 * 262);
+/** Snes9x 2005 PAL 场频，约 50.467fps。 */
+export const SNES_FRAME_RATE_PAL = (3579545 * 6) / (1364 * 312);
 export const SNES_REGION = {
   UNKNOWN: 0,
   NTSC: 1,
@@ -37,30 +38,32 @@ export const SNES_REGION = {
 } as const;
 export type SnesRegion = 'unknown' | 'ntsc' | 'pal';
 
-/** Cheat ABI version; matches WASM exports when `supportsCheats()` is true. */
+/** 保留旧包导出以兼容现有调用方；Snes9x 2005 参考核心未提供原生作弊 ABI。 */
 export const SNES_CHEAT_ABI_VERSION = 1;
-/** Maximum entries accepted by one `applyCheats` call. */
 export const SNES_CHEAT_ENTRY_LIMIT = 256;
 
 const AUDIO_CHANNELS = 2;
 const BYTES_PER_PIXEL = 4;
+const UPLOAD_BYTES_PER_PIXEL = 2;
 const DEFAULT_AUDIO_SAMPLE_RATE = 32_040;
-
-const STATUS = {
-  OK: 0,
-  NOT_INITIALIZED: 1,
-  INVALID_ROM: 2,
-  ROM_LOAD_FAILED: 3,
-  FRAME_FAILED: 4,
-  STATE_UNAVAILABLE: 5,
-  STATE_RESTORE_FAILED: 6,
-  BATTERY_RESTORE_FAILED: 7,
-  RESET_FAILED: 8,
-  INVALID_ARGUMENT: 9,
-  NOT_LOADED: 11,
-  CHEAT_UNAVAILABLE: 12,
-  CHEAT_APPLY_FAILED: 13,
-} as const;
+/** 参考核心单手/双手柄位序：A=0,B=1,SELECT=2,START=3,UP=4,DOWN=5,LEFT=6,RIGHT=7,X=8,Y=9,L=10,R=11。 */
+const ANALOG_INPUT_MAP = [
+  { publicBit: SNES_INPUT.A, coreBit: 1 << 0 },
+  { publicBit: SNES_INPUT.B, coreBit: 1 << 1 },
+  { publicBit: SNES_INPUT.SELECT, coreBit: 1 << 2 },
+  { publicBit: SNES_INPUT.START, coreBit: 1 << 3 },
+  { publicBit: SNES_INPUT.UP, coreBit: 1 << 4 },
+  { publicBit: SNES_INPUT.DOWN, coreBit: 1 << 5 },
+  { publicBit: SNES_INPUT.LEFT, coreBit: 1 << 6 },
+  { publicBit: SNES_INPUT.RIGHT, coreBit: 1 << 7 },
+  { publicBit: SNES_INPUT.X, coreBit: 1 << 8 },
+  { publicBit: SNES_INPUT.Y, coreBit: 1 << 9 },
+  { publicBit: SNES_INPUT.L, coreBit: 1 << 10 },
+  { publicBit: SNES_INPUT.R, coreBit: 1 << 11 },
+] as const;
+/** 参考核心单次音频读取上限，足以容纳一帧 32040Hz 输出并保留背压余量。 */
+const AUDIO_CAPACITY_FRAMES = 4_096;
+const WASM_PAGE_BYTES = 65_536;
 
 export type SnesWasmInstanceFactory = (
   imports: WebAssembly.Imports,
@@ -74,16 +77,15 @@ export type SnesStage =
   | 'disposed';
 
 export interface SnesCoreOptions {
-  /** Host-provided instantiate function; WeChat can use `WXWebAssembly.instantiate`. */
+  /** 宿主注入的 WASM 实例化函数；微信使用 `WXWebAssembly.instantiate`。 */
   instantiate: SnesWasmInstanceFactory;
-  /** Optional stage callback for diagnostics only; must not change core state. */
+  /** 仅用于诊断的阶段回调，不得修改核心状态。 */
   onStage?: (stage: SnesStage) => void;
 }
 
 export interface SnesCheatEntry {
-  /** Game Genie / Action Replay code text; multiple codes may be joined with `+`. */
+  /** 兼容旧 API；当前核心不支持原生作弊。 */
   code: string;
-  /** Whether the entry is enabled; defaults to `true`. */
   enabled?: boolean;
 }
 
@@ -125,166 +127,224 @@ export class SnesCoreError extends Error {
   }
 }
 
-interface SnesWasmExports {
+/** 新构建导出的 Snes9x 2005 `_analog_*` ABI（含作弊与 RTC 扩展）。 */
+interface RawAnalogExports {
   memory: WebAssembly.Memory;
-  _initialize?(): void;
+  _analog_init(): number;
+  _analog_destroy(): void;
+  _analog_load_rom(pointer: number, length: number): number;
+  _analog_reset?(): number;
+  _analog_set_keys(keys: number): void;
+  _analog_set_keys2?(keys1: number, keys2: number): void;
+  _analog_set_video_enabled?(enabled: number): void;
+  _analog_set_audio_enabled?(enabled: number): void;
+  _analog_run_frame(): void;
+  _analog_framebuffer(): number;
+  _analog_width(): number;
+  _analog_height(): number;
+  _analog_stride(): number;
+  _analog_video_updated?(): number;
+  _analog_audio_sample_rate(): number;
+  _analog_audio_buffer?(): number;
+  _analog_audio_available(): number;
+  _analog_audio_read(pointer: number, frames: number): number;
+  _analog_save_state(): number;
+  _analog_state_buffer(): number;
+  _analog_state_size(): number;
+  _analog_load_state(pointer: number, length: number): number;
+  _analog_save_battery(): number;
+  _analog_save_buffer(): number;
+  _analog_save_size(): number;
+  _analog_load_battery(pointer: number, length: number): number;
+  _analog_save_rtc?(): number;
+  _analog_rtc_buffer?(): number;
+  _analog_rtc_size?(): number;
+  _analog_load_rtc?(pointer: number, length: number): number;
+  _analog_cheat_abi_version?(): number;
+  _analog_cheats_apply?(pointer: number, length: number): number;
+  _analog_cheats_clear?(): void;
+  _analog_read_memory?(address: number): number;
   malloc(size: number): number;
   free(pointer: number): void;
-  snes_wasm_init(): void;
-  snes_wasm_dispose(): void;
-  snes_wasm_load_rom(pointer: number, length: number): number;
-  snes_wasm_reset(): number;
-  snes_wasm_set_player_buttons(port: number, mask: number): void;
-  snes_wasm_run_frame(): number;
-  snes_wasm_framebuffer_ptr(): number;
-  snes_wasm_framebuffer_len(): number;
-  snes_wasm_framebuffer_width(): number;
-  snes_wasm_framebuffer_height(): number;
-  snes_wasm_audio_ptr(): number;
-  snes_wasm_audio_len(): number;
-  snes_wasm_audio_sample_rate(): number;
-  snes_wasm_audio_channels(): number;
-  snes_wasm_region(): number;
-  snes_wasm_frame_rate_micro(): number;
-  snes_wasm_capture_state(): number;
-  snes_wasm_state_ptr(): number;
-  snes_wasm_state_len(): number;
-  snes_wasm_restore_state(pointer: number, length: number): number;
-  snes_wasm_battery_ptr(): number;
-  snes_wasm_battery_len(): number;
-  snes_wasm_load_battery(pointer: number, length: number): number;
-  snes_wasm_rtc_ptr(): number;
-  snes_wasm_rtc_len(): number;
-  snes_wasm_load_rtc(pointer: number, length: number): number;
-  snes_wasm_cheat_abi_version?(): number;
-  snes_wasm_cheats_apply?(pointer: number, length: number): number;
-  snes_wasm_cheats_clear?(): void;
+}
+
+interface SnesWasmExports {
+  memory: WebAssembly.Memory;
+  init(): number;
+  destroy(): void;
+  free(pointer: number): void;
+  malloc(size: number): number;
+  loadRom(pointer: number, length: number): number;
+  reset?(): number;
+  setKeys(keys: number): void;
+  setKeys2(keys1: number, keys2: number): void;
+  setVideoEnabled?(enabled: number): void;
+  setAudioEnabled?(enabled: number): void;
+  runFrame(): void;
+  framebuffer(): number;
+  width(): number;
+  height(): number;
+  stride(): number;
+  videoUpdated(): number;
+  audioSampleRate(): number;
+  audioBuffer?(): number;
+  audioAvailable(): number;
+  audioRead(pointer: number, frames: number): number;
+  saveState(): number;
+  stateBuffer(): number;
+  stateSize(): number;
+  loadState(pointer: number, length: number): number;
+  saveBattery(): number;
+  saveBuffer(): number;
+  saveSize(): number;
+  loadBattery(pointer: number, length: number): number;
+  saveRtc?(): number;
+  rtcBuffer?(): number;
+  rtcSize?(): number;
+  loadRtc?(pointer: number, length: number): number;
+  cheatAbiVersion?(): number;
+  cheatsApply?(pointer: number, length: number): number;
+  cheatsClear?(): void;
+  readMemory?(address: number): number;
+}
+
+/** 实例化时绑定 WASM 内存，使 Emscripten 扩容回调能拿到刚创建的 memory。 */
+const MEMORY_BINDING = Symbol('snes9x2005MemoryBinding');
+
+interface MemoryBindableImports extends WebAssembly.Imports {
+  [MEMORY_BINDING]?: (memory: WebAssembly.Memory) => void;
 }
 
 /**
- * High-level PocketSNES (snes9x2002) WASM wrapper.
- * Frame and audio views are invalidated by the next `runFrame`; video size
- * may change per frame (224 or 239 lines with overscan). Snapshot and battery
- * saves return independent copies; RTC save queries return `null`.
+ * Snes9x 2005 高层封装。
+ * 帧缓冲为紧凑 RGB565：`getFrameUploadBuffer` 直接返回 WASM 视图零拷贝上传，
+ * `copyFrameBuffer`/`getFrameBuffer` 仅在调用方需要 JS RGBA 副本时转换；音频直接读取 WASM 复用缓冲。
  */
 export class SnesCore {
   private readonly options: SnesCoreOptions;
   private wasm: SnesWasmExports | null = null;
   private frameBuffer = new Uint8Array(SNES_DEFAULT_WIDTH * SNES_DEFAULT_HEIGHT * BYTES_PER_PIXEL);
+  private frameUploadView: Uint8Array | null = null;
+  private frameDirty = false;
   private audioSamples = new Int16Array(0);
-  /** 缓存 WASM 内存视图，避免逐帧重复创建 TypedArray 包装对象。 */
-  private frameViewPointer = 0;
-  private frameViewLength = 0;
-  private audioViewPointer = 0;
-  private audioViewLength = 0;
+  private audioPointer = 0;
+  private audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
   private width = SNES_DEFAULT_WIDTH;
   private height = SNES_DEFAULT_HEIGHT;
-  private audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
+  private stride = SNES_DEFAULT_WIDTH;
   private region: SnesRegion = 'unknown';
   private frameNumber = 0;
   private loaded = false;
+  private audioEnabled = true;
+  private userVideoEnabled = true;
+  private nativeVideoEnabled = true;
+  private nativeAudioEnabled = true;
+  private frameskip = 0;
+  private frameskipCounter = 0;
 
   constructor(options: SnesCoreOptions) {
     this.options = options;
   }
 
-  /** Instantiate and initialize PocketSNES; repeated calls return immediately. */
+  /** 实例化并初始化核心；重复调用直接返回。 */
   async initialize(): Promise<void> {
     if (this.wasm) return;
     this.options.onStage?.('wasm-instantiating');
     const instance = await this.options.instantiate(createSnesWasmImports());
-    this.wasm = instance.exports as unknown as SnesWasmExports;
-    this.verifyExports();
-    this.wasm._initialize?.();
-    this.wasm.snes_wasm_init();
+    this.wasm = mapSnesWasmExports(instance.exports as unknown as RawAnalogExports);
+    if (!this.wasm.init()) {
+      this.wasm = null;
+      throw new SnesCoreError('NOT_INITIALIZED', 'Snes9x 2005 初始化失败');
+    }
+    this.audioPointer = this.wasm.malloc(
+      AUDIO_CAPACITY_FRAMES * AUDIO_CHANNELS * Int16Array.BYTES_PER_ELEMENT,
+    );
+    if (!this.audioPointer) {
+      this.wasm.destroy();
+      this.wasm = null;
+      throw new SnesCoreError('NOT_INITIALIZED', 'Snes9x 2005 音频缓冲区分配失败');
+    }
     this.resetRuntimeState();
     this.options.onStage?.('wasm-ready');
   }
 
-  /** Load an in-memory `.sfc` / `.smc` ROM (512-byte copier headers are handled by the core). */
+  /** 加载内存 `.sfc` / `.smc` ROM；核心自行处理 copier header 与区域识别。 */
   loadRom(rom: Uint8Array): void {
     if (rom.byteLength === 0) {
       throw new SnesCoreError('INVALID_ROM', 'SNES ROM is empty');
     }
-    const wasm = this.requireWasm();
-    this.loaded = false;
-    this.resetRuntimeState();
     this.options.onStage?.('rom-loading');
-    const pointer = wasm.malloc(rom.byteLength);
-    if (!pointer) throw new SnesCoreError('ROM_LOAD_FAILED', 'SNES ROM memory allocation failed');
-    try {
-      new Uint8Array(wasm.memory.buffer, pointer, rom.byteLength).set(rom);
-      const status = wasm.snes_wasm_load_rom(pointer, rom.byteLength);
-      if (status !== STATUS.OK) {
-        const code = status === STATUS.INVALID_ROM ? 'INVALID_ROM' : 'ROM_LOAD_FAILED';
-        throw new SnesCoreError(code, `SNES failed to load ROM: ${status}`);
-      }
-    } finally {
-      wasm.free(pointer);
-    }
-    this.region = this.readRegion();
+    this.loadRomIntoCore(rom);
+    this.region = detectSnesRegion(rom);
     this.audioSampleRate = this.readSampleRate();
     this.loaded = true;
+    this.frameDirty = true;
     this.options.onStage?.('rom-ready');
   }
 
-  /** Reset the current ROM while keeping the WASM instance. */
+  /** 重置当前 ROM；优先使用核心原生 reset ABI，旧二进制回退重新载入。 */
   reset(): void {
     const wasm = this.requireWasm();
-    const status = wasm.snes_wasm_reset();
-    if (status !== STATUS.OK) {
-      throw new SnesCoreError('RESET_FAILED', `SNES reset failed: ${status}`);
+    if (!this.loaded) {
+      throw new SnesCoreError('NOT_LOADED', 'SNES ROM is not loaded');
+    }
+    if (typeof wasm.reset === 'function') {
+      if (!wasm.reset()) {
+        throw new SnesCoreError('RESET_FAILED', 'Snes9x 2005 reset failed');
+      }
+    } else {
+      throw new SnesCoreError('RESET_FAILED', 'Snes9x 2005 reset ABI is unavailable');
     }
     this.frameNumber = 0;
+    this.frameDirty = true;
+    this.frameskipCounter = 0;
+    this.audioSamples = new Int16Array(0);
+    this.audioSampleRate = this.readSampleRate();
   }
 
   /**
-   * Run one logical frame; supports P1/P2 input masks (`SNES_INPUT` bit order).
-   * Returned width/height may change between frames.
+   * 运行一帧逻辑；返回的最新帧需要调用 `copyFrameBuffer` 或 `getFrameBuffer` 才复制到 JS。
+   * 输入掩码使用 `SNES_INPUT` 位序，双人时同时写入 P1/P2 手柄端口。
    */
   runFrame(inputMask: number, player2Mask = 0): SnesFrameResult {
     const wasm = this.requireWasm();
     if (!this.loaded) throw new SnesCoreError('NOT_LOADED', 'SNES ROM is not loaded');
-    const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    wasm.snes_wasm_set_player_buttons(0, inputMask & 0xfff);
-    wasm.snes_wasm_set_player_buttons(1, player2Mask & 0xfff);
-    const status = wasm.snes_wasm_run_frame();
-    if (status !== STATUS.OK) {
-      throw new SnesCoreError('FRAME_FAILED', `SNES frame failed: ${status}`);
+    const started = nowMs();
+    const p1 = toAnalogInputMask(inputMask);
+    const p2 = toAnalogInputMask(player2Mask);
+    if (typeof wasm.setKeys2 === 'function') {
+      wasm.setKeys2(p1, p2);
+    } else {
+      wasm.setKeys(p1);
     }
-
-    const framePointer = wasm.snes_wasm_framebuffer_ptr();
-    const frameLength = wasm.snes_wasm_framebuffer_len();
-    const width = wasm.snes_wasm_framebuffer_width();
-    const height = wasm.snes_wasm_framebuffer_height();
-    if (
-      width <= 0
-      || height <= 0
-      || width > SNES_MAX_WIDTH
-      || height > SNES_MAX_HEIGHT
-      || frameLength !== width * height * BYTES_PER_PIXEL
-      || !framePointer
-    ) {
-      throw new SnesCoreError(
-        'FRAME_FAILED',
-        `SNES invalid framebuffer: ${width}x${height} pointer=${framePointer} length=${frameLength}`,
-      );
+    const renderVideo = this.userVideoEnabled
+      && (this.frameskip <= 0 || this.frameskipCounter === 0);
+    if (typeof wasm.setVideoEnabled === 'function' && renderVideo !== this.nativeVideoEnabled) {
+      wasm.setVideoEnabled(renderVideo ? 1 : 0);
+      this.nativeVideoEnabled = renderVideo;
     }
-    this.width = width;
-    this.height = height;
-    this.updateFrameView(wasm.memory.buffer, framePointer, frameLength);
-
-    const audioPointer = wasm.snes_wasm_audio_ptr();
-    const audioLength = wasm.snes_wasm_audio_len();
-    this.updateAudioView(wasm.memory.buffer, audioPointer, audioLength);
-    this.audioSampleRate = wasm.snes_wasm_audio_sample_rate() || this.audioSampleRate;
+    if (typeof wasm.setAudioEnabled === 'function' && this.audioEnabled !== this.nativeAudioEnabled) {
+      wasm.setAudioEnabled(this.audioEnabled ? 1 : 0);
+      this.nativeAudioEnabled = this.audioEnabled;
+    }
+    wasm.runFrame();
+    // 补帧中间帧由调用方关闭视频，不占用自适应帧跳过计数。
+    if (this.frameskip > 0 && this.userVideoEnabled) {
+      this.frameskipCounter = (this.frameskipCounter + 1) % (this.frameskip + 1);
+    }
     this.frameNumber += 1;
-    const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const videoUpdated = wasm.videoUpdated() !== 0;
+    if (videoUpdated) {
+      this.readGeometry();
+      this.frameDirty = true;
+    }
+    this.readAudio();
+    const ended = nowMs();
     return {
       frameNumber: this.frameNumber,
-      videoUpdated: true,
-      width,
-      height,
+      videoUpdated,
+      width: this.width,
+      height: this.height,
       audioFrameCount: this.audioSamples.length / AUDIO_CHANNELS,
       audioSampleRate: this.audioSampleRate,
       audioChannels: AUDIO_CHANNELS,
@@ -293,57 +353,128 @@ export class SnesCore {
     };
   }
 
-  /** Return the latest RGBA8888 framebuffer; invalidated after the next `runFrame`. */
+  /** 把核心紧凑 RGB565 帧缓冲转换为 RGBA8888 JS 副本；仅在调用方确实需要时执行。 */
+  copyFrameBuffer(): void {
+    if (!this.wasm || !this.loaded || !this.frameDirty) return;
+    const wasm = this.wasm;
+    const sourcePointer = wasm.framebuffer();
+    if (!sourcePointer) {
+      throw new SnesCoreError('FRAME_FAILED', 'SNES framebuffer pointer is invalid');
+    }
+    const pixelCount = this.width * this.height;
+    if (this.frameBuffer.length !== pixelCount * BYTES_PER_PIXEL) {
+      this.frameBuffer = new Uint8Array(pixelCount * BYTES_PER_PIXEL);
+    }
+    const source = new Uint16Array(wasm.memory.buffer, sourcePointer, pixelCount);
+    const target = this.frameBuffer;
+    for (let i = 0; i < pixelCount; i += 1) {
+      const color = source[i];
+      const r5 = (color >> 11) & 31;
+      const g6 = (color >> 5) & 63;
+      const b5 = color & 31;
+      const offset = i * BYTES_PER_PIXEL;
+      target[offset] = (r5 << 3) | (r5 >> 2);
+      target[offset + 1] = (g6 << 2) | (g6 >> 4);
+      target[offset + 2] = (b5 << 3) | (b5 >> 2);
+      target[offset + 3] = 255;
+    }
+    this.frameDirty = false;
+  }
+
+  /** 返回紧凑 RGBA8888 帧缓冲；按需触发一次复制，内容在下一次核心帧后失效。 */
   getFrameBuffer(): Uint8Array {
+    this.copyFrameBuffer();
     return this.frameBuffer;
   }
 
-  /** Return the latest interleaved stereo S16 PCM; invalidated after the next `runFrame`. */
+  /** 返回可直接上传纹理的紧凑 RGBA8888 WASM 视图，避免显示帧再复制到 JS。 */
+  getFrameUploadBuffer(): Uint8Array {
+    const wasm = this.wasm;
+    if (!wasm || !this.loaded) return this.frameBuffer;
+    const pointer = wasm.framebuffer();
+    if (!pointer) return this.frameBuffer;
+    const length = this.width * this.height * UPLOAD_BYTES_PER_PIXEL;
+    const memory = wasm.memory.buffer;
+    const cached = this.frameUploadView;
+    if (
+      cached
+      && cached.buffer === memory
+      && cached.byteOffset === pointer
+      && cached.byteLength === length
+    ) return cached;
+    this.frameUploadView = new Uint8Array(memory, pointer, length);
+    return this.frameUploadView;
+  }
+
+  /** 返回当前帧缓冲格式；核心输出紧凑 RGB565，供纹理零拷贝上传。 */
+  getFrameFormat(): 'rgb565' {
+    return 'rgb565';
+  }
+
+  /** 返回最新 PCM（交错 S16 立体声）；下一次 `runFrame` 前有效。 */
   getAudioSamples(): Int16Array {
     return this.audioSamples;
   }
 
-  /** Return the video dimensions declared for the current frame. */
+  /** 返回核心当前像素尺寸。 */
   getVideoSize(): { width: number; height: number } {
     return { width: this.width, height: this.height };
   }
 
-  /** Return the current frame PCM sample rate and channel count. */
+  /** 返回当前 PCM 采样率与声道数。 */
   getAudioFormat(): { sampleRate: number; channels: number } {
     return { sampleRate: this.audioSampleRate, channels: AUDIO_CHANNELS };
   }
 
-  /** Return the region detected for the loaded ROM. */
+  /** 返回 ROM 头识别的 NTSC/PAL 区域。 */
   getRegion(): SnesRegion {
     return this.region;
   }
 
-  /** Return the emulated frame rate for the current region. */
+  /** 返回当前区域逻辑帧率，供运行页帧时钟调度。 */
   getFrameRate(): number {
-    if (this.wasm) {
-      const micro = this.wasm.snes_wasm_frame_rate_micro();
-      if (micro > 0) return micro / 1_000_000;
-    }
     return this.region === 'pal' ? SNES_FRAME_RATE_PAL : SNES_FRAME_RATE_NTSC;
   }
 
-  /** Generate an independent snapshot copy; throws if no ROM is loaded or serialization fails. */
+  /** 返回核心 WASM 线性内存字节数，供运行页内存观测。 */
+  getMemoryBytes(): number {
+    return this.wasm?.memory.buffer.byteLength ?? 0;
+  }
+
+  /** 开关核心视频渲染；在下一帧运行前按需应用到原生核心。 */
+  setVideoEnabled(enabled: boolean): void {
+    this.userVideoEnabled = enabled === true;
+  }
+
+  /** 设置帧跳过档位：N 表示每 N+1 帧渲染一帧，跳过帧仍推进模拟和音频。 */
+  setFrameskip(skip: number): void {
+    const normalized = Number.isFinite(skip) ? Math.max(0, Math.floor(skip)) : 0;
+    if (normalized === this.frameskip) return;
+    this.frameskip = normalized;
+    this.frameskipCounter = 0;
+  }
+
+  /** 开关核心音频输出；在下一帧运行前按需应用到原生核心并清空旧样本。 */
+  setAudioEnabled(enabled: boolean): void {
+    this.audioEnabled = enabled === true;
+    if (!this.audioEnabled) this.audioSamples = new Int16Array(0);
+  }
+
+  /** 生成独立即时存档副本。 */
   saveState(): Uint8Array {
     const wasm = this.requireWasm();
     if (!this.loaded) throw new SnesCoreError('NOT_LOADED', 'SNES ROM is not loaded');
-    const status = wasm.snes_wasm_capture_state();
-    if (status !== STATUS.OK) {
-      throw new SnesCoreError('STATE_UNAVAILABLE', `SNES snapshot capture failed: ${status}`);
-    }
-    const pointer = wasm.snes_wasm_state_ptr();
-    const length = wasm.snes_wasm_state_len();
-    if (!pointer || length === 0) {
+    const status = wasm.saveState();
+    if (!status) throw new SnesCoreError('STATE_UNAVAILABLE', 'Snes9x 2005 snapshot capture failed');
+    const pointer = wasm.stateBuffer();
+    const length = wasm.stateSize();
+    if (!pointer || length <= 0) {
       throw new SnesCoreError('STATE_UNAVAILABLE', 'SNES snapshot is empty');
     }
     return new Uint8Array(wasm.memory.buffer, pointer, length).slice();
   }
 
-  /** Restore a snapshot; a failure does not leave half-restored state. */
+  /** 恢复即时存档；失败时保持原状态并抛出错误。 */
   loadState(state: Uint8Array): void {
     if (state.byteLength === 0) {
       throw new SnesCoreError('STATE_RESTORE_FAILED', 'SNES snapshot is empty');
@@ -356,27 +487,30 @@ export class SnesCore {
     }
     try {
       new Uint8Array(wasm.memory.buffer, pointer, state.byteLength).set(state);
-      const status = wasm.snes_wasm_restore_state(pointer, state.byteLength);
-      if (status !== STATUS.OK) {
-        throw new SnesCoreError('STATE_RESTORE_FAILED', `SNES failed to restore snapshot: ${status}`);
+      if (!wasm.loadState(pointer, state.byteLength)) {
+        throw new SnesCoreError('STATE_RESTORE_FAILED', 'Snes9x 2005 snapshot restore failed');
       }
     } finally {
       wasm.free(pointer);
     }
     this.frameNumber = 0;
+    this.frameDirty = true;
+    this.audioSamples = new Int16Array(0);
   }
 
-  /** Return an SRAM battery save copy; games without SRAM return `null`. */
+  /** 返回 SRAM 电池存档副本；无电池存档时返回 `null`。 */
   getBatterySave(): Uint8Array | null {
     const wasm = this.requireWasm();
     if (!this.loaded) return null;
-    const pointer = wasm.snes_wasm_battery_ptr();
-    const length = wasm.snes_wasm_battery_len();
-    if (!pointer || length === 0) return null;
-    return new Uint8Array(wasm.memory.buffer, pointer, length).slice();
+    const saved = wasm.saveBattery();
+    if (saved <= 0) return null;
+    const size = wasm.saveSize();
+    const pointer = wasm.saveBuffer();
+    if (!pointer || size <= 0) return null;
+    return new Uint8Array(wasm.memory.buffer, pointer, size).slice();
   }
 
-  /** Write SRAM battery save data; length must exactly match the core-declared size. */
+  /** 写入 SRAM 电池存档；核心校验长度不匹配时抛 `BATTERY_RESTORE_FAILED`。 */
   loadBatterySave(data: Uint8Array): void {
     if (data.byteLength === 0) {
       throw new SnesCoreError('BATTERY_RESTORE_FAILED', 'SNES battery data is empty');
@@ -389,71 +523,68 @@ export class SnesCore {
     }
     try {
       new Uint8Array(wasm.memory.buffer, pointer, data.byteLength).set(data);
-      const status = wasm.snes_wasm_load_battery(pointer, data.byteLength);
-      if (status !== STATUS.OK) {
-        throw new SnesCoreError('BATTERY_RESTORE_FAILED', `SNES battery restore failed: ${status}`);
+      if (!wasm.loadBattery(pointer, data.byteLength)) {
+        throw new SnesCoreError('BATTERY_RESTORE_FAILED', 'Snes9x 2005 battery restore failed');
       }
     } finally {
       wasm.free(pointer);
     }
   }
 
-  /** Return an RTC save copy; PocketSNES does not expose RTC memory, so this returns `null`. */
+  /** 返回 S-RTC/SPC7110 RTC 电池内存副本；无 RTC 芯片的游戏返回 `null`。 */
   getRtcSave(): Uint8Array | null {
     const wasm = this.requireWasm();
-    if (!this.loaded) return null;
-    const pointer = wasm.snes_wasm_rtc_ptr();
-    const length = wasm.snes_wasm_rtc_len();
-    if (!pointer || length === 0) return null;
-    return new Uint8Array(wasm.memory.buffer, pointer, length).slice();
+    if (!this.loaded || typeof wasm.saveRtc !== 'function') return null;
+    const saved = wasm.saveRtc();
+    if (saved <= 0) return null;
+    const size = wasm.rtcSize?.() ?? 0;
+    const pointer = wasm.rtcBuffer?.() ?? 0;
+    if (!pointer || size <= 0) return null;
+    return new Uint8Array(wasm.memory.buffer, pointer, size).slice();
   }
 
-  /** Write RTC save data; unsupported by the PocketSNES core and throws `RTC_RESTORE_FAILED`. */
+  /** 写入 RTC 电池内存；长度必须为 20 且当前 ROM 启用了 RTC 芯片。 */
   loadRtcSave(data: Uint8Array): void {
     if (data.byteLength === 0) {
       throw new SnesCoreError('RTC_RESTORE_FAILED', 'SNES RTC data is empty');
     }
     const wasm = this.requireWasm();
     if (!this.loaded) throw new SnesCoreError('NOT_LOADED', 'SNES ROM is not loaded');
+    if (typeof wasm.loadRtc !== 'function') {
+      throw new SnesCoreError('RTC_RESTORE_FAILED', 'Snes9x 2005 RTC ABI is unavailable');
+    }
     const pointer = wasm.malloc(data.byteLength);
     if (!pointer) {
       throw new SnesCoreError('RTC_RESTORE_FAILED', 'SNES RTC memory allocation failed');
     }
     try {
       new Uint8Array(wasm.memory.buffer, pointer, data.byteLength).set(data);
-      const status = wasm.snes_wasm_load_rtc(pointer, data.byteLength);
-      if (status !== STATUS.OK) {
-        throw new SnesCoreError('RTC_RESTORE_FAILED', `SNES RTC restore failed: ${status}`);
+      if (!wasm.loadRtc(pointer, data.byteLength)) {
+        throw new SnesCoreError('RTC_RESTORE_FAILED', 'Snes9x 2005 RTC restore failed');
       }
     } finally {
       wasm.free(pointer);
     }
   }
 
-  /** Whether the current WASM exports full cheat ABI v1; legacy binaries return `false`. */
+  /** 探测 Snes9x 2005 原生作弊 ABI。 */
   supportsCheats(): boolean {
     const wasm = this.wasm;
     if (!wasm) return false;
-    if (
-      typeof wasm.snes_wasm_cheat_abi_version !== 'function'
-      || typeof wasm.snes_wasm_cheats_apply !== 'function'
-      || typeof wasm.snes_wasm_cheats_clear !== 'function'
-    ) {
-      return false;
-    }
-    return wasm.snes_wasm_cheat_abi_version() >= SNES_CHEAT_ABI_VERSION;
+    return typeof wasm.cheatAbiVersion === 'function'
+      && typeof wasm.cheatsApply === 'function'
+      && typeof wasm.cheatsClear === 'function'
+      && wasm.cheatAbiVersion() >= SNES_CHEAT_ABI_VERSION;
   }
 
   /**
-   * Atomically replace the native PocketSNES cheat list.
-   * All entries are validated before the active list is touched; invalid
-   * entries throw `CHEAT_APPLY_FAILED` and leave existing cheats untouched.
+   * 原子替换原生作弊列表；所有条目先校验，失败时不修改旧列表。
+   * 支持 Action Replay（6 位地址 + 2 位数值，可带 `=`/`:`）与 Game Genie（XXXX-XXXX）。
    */
   applyCheats(entries: readonly SnesCheatEntry[]): void {
     const wasm = this.wasm;
-    const apply = wasm?.snes_wasm_cheats_apply;
-    if (!wasm || typeof apply !== 'function' || !this.supportsCheats()) {
-      throw new SnesCoreError('CHEAT_UNAVAILABLE', 'SNES ABI does not support cheats');
+    if (!wasm || !this.supportsCheats()) {
+      throw new SnesCoreError('CHEAT_UNAVAILABLE', 'Snes9x 2005 WASM ABI does not support cheats');
     }
     if (!this.loaded) throw new SnesCoreError('NOT_LOADED', 'SNES ROM is not loaded');
     if (!Array.isArray(entries)) {
@@ -469,7 +600,6 @@ export class SnesCore {
       this.clearCheats();
       return;
     }
-
     const encoder = new TextEncoder();
     const encoded: Array<{ enabled: boolean; bytes: Uint8Array }> = [];
     let totalLength = 0;
@@ -491,7 +621,6 @@ export class SnesCore {
       encoded.push({ enabled, bytes });
       totalLength += 3 + bytes.length;
     }
-
     const pointer = wasm.malloc(totalLength);
     if (!pointer) {
       throw new SnesCoreError('CHEAT_APPLY_FAILED', 'SNES cheat memory allocation failed');
@@ -506,257 +635,351 @@ export class SnesCore {
         view.set(item.bytes, offset + 3);
         offset += 3 + item.bytes.length;
       }
-      const status = apply(pointer, totalLength);
-      if (status !== STATUS.OK) {
-        const code = status === STATUS.CHEAT_UNAVAILABLE ? 'CHEAT_UNAVAILABLE' : 'CHEAT_APPLY_FAILED';
-        throw new SnesCoreError(code, `SNES failed to apply cheats: ${status}`);
+      const status = wasm.cheatsApply!(pointer, totalLength);
+      if (status !== 0) {
+        throw new SnesCoreError('CHEAT_APPLY_FAILED', `SNES failed to apply cheats: ${status}`);
       }
     } finally {
       wasm.free(pointer);
     }
   }
 
-  /** Clear the native PocketSNES cheat list. */
+  /** 清空原生作弊列表。 */
   clearCheats(): void {
     const wasm = this.wasm;
-    if (!wasm || typeof wasm.snes_wasm_cheats_clear !== 'function') return;
-    wasm.snes_wasm_cheats_clear();
+    if (!wasm || typeof wasm.cheatsClear !== 'function') return;
+    wasm.cheatsClear();
   }
 
-  /** Free the PocketSNES runtime; safe to call repeatedly. */
+  /** 读取 CPU 地址空间字节；未加载或 ABI 缺失返回 -1。 */
+  readMemory(address: number): number {
+    const wasm = this.wasm;
+    if (!wasm || !this.loaded || typeof wasm.readMemory !== 'function') return -1;
+    if (!Number.isFinite(address) || address < 0 || address > 0xffffff) return -1;
+    return wasm.readMemory(address) & 0xff;
+  }
+
+  /** 释放核心和音频临时内存；可重复调用。 */
   dispose(): void {
-    try {
-      this.wasm?.snes_wasm_dispose();
-    } catch {
-      this.wasm = null;
-    }
+    const wasm = this.wasm;
     this.wasm = null;
+    if (wasm) {
+      try {
+        if (this.audioPointer) wasm.free(this.audioPointer);
+      } catch {
+        // 已释放或实例异常时继续销毁核心。
+      }
+      try {
+        wasm.destroy();
+      } catch {
+        // 忽略底层销毁异常，保证页面切换不被阻断。
+      }
+    }
+    this.audioPointer = 0;
     this.loaded = false;
     this.resetRuntimeState();
     this.options.onStage?.('disposed');
   }
 
-  private readRegion(): SnesRegion {
+  /** 校验核心把 ROM 拷入内部内存并按当前几何分配紧凑帧缓冲。 */
+  private loadRomIntoCore(rom: Uint8Array): void {
     const wasm = this.requireWasm();
-    switch (wasm.snes_wasm_region()) {
-      case SNES_REGION.NTSC: return 'ntsc';
-      case SNES_REGION.PAL: return 'pal';
-      default: return 'unknown';
+    this.loaded = false;
+    this.frameNumber = 0;
+    this.audioSamples = new Int16Array(0);
+    const pointer = wasm.malloc(rom.byteLength);
+    if (!pointer) throw new SnesCoreError('ROM_LOAD_FAILED', 'SNES ROM memory allocation failed');
+    try {
+      new Uint8Array(wasm.memory.buffer, pointer, rom.byteLength).set(rom);
+      if (!wasm.loadRom(pointer, rom.byteLength)) {
+        throw new SnesCoreError('ROM_LOAD_FAILED', 'Snes9x 2005 failed to load ROM');
+      }
+    } finally {
+      wasm.free(pointer);
     }
+    this.readGeometry();
+  }
+
+  /** 读取核心几何并确保紧凑输出缓冲足够大；宽高或 stride 非法时终止本帧。 */
+  private readGeometry(): void {
+    const wasm = this.requireWasm();
+    const width = wasm.width();
+    const height = wasm.height();
+    const stride = wasm.stride();
+    if (
+      !Number.isFinite(width)
+      || !Number.isFinite(height)
+      || !Number.isFinite(stride)
+      || width <= 0
+      || height <= 0
+      || width > SNES_MAX_WIDTH
+      || height > SNES_MAX_HEIGHT
+      || stride < width
+    ) {
+      throw new SnesCoreError(
+        'FRAME_FAILED',
+        `Snes9x 2005 invalid geometry: ${width}x${height} stride=${stride}`,
+      );
+    }
+    this.width = width;
+    this.height = height;
+    this.stride = stride;
+    const length = width * height * BYTES_PER_PIXEL;
+    if (this.frameBuffer.length !== length) {
+      this.frameBuffer = new Uint8Array(length);
+    }
+  }
+
+  /** 读取核心音频环形缓冲到复用 WASM 内存；没有样本时清空视图。 */
+  private readAudio(): void {
+    const wasm = this.requireWasm();
+    const available = wasm.audioAvailable();
+    if (available <= 0) {
+      this.audioSamples = new Int16Array(0);
+      return;
+    }
+    const frames = Math.min(available, AUDIO_CAPACITY_FRAMES);
+    const memory = wasm.memory.buffer;
+    const directPointer = typeof wasm.audioBuffer === 'function' ? wasm.audioBuffer() : 0;
+    if (directPointer) {
+      const length = frames * AUDIO_CHANNELS;
+      if (
+        this.audioSamples.buffer === memory
+        && this.audioSamples.byteOffset === directPointer
+        && this.audioSamples.length === length
+      ) return;
+      this.audioSamples = new Int16Array(memory, directPointer, length);
+      return;
+    }
+    if (!this.audioPointer) {
+      this.audioSamples = new Int16Array(0);
+      return;
+    }
+    const read = wasm.audioRead(this.audioPointer, frames);
+    if (read <= 0) {
+      this.audioSamples = new Int16Array(0);
+      return;
+    }
+    const length = read * AUDIO_CHANNELS;
+    if (
+      this.audioSamples.buffer === memory
+      && this.audioSamples.byteOffset === this.audioPointer
+      && this.audioSamples.length === length
+    ) return;
+    this.audioSamples = new Int16Array(memory, this.audioPointer, length);
   }
 
   private readSampleRate(): number {
-    const wasm = this.requireWasm();
-    const rate = wasm.snes_wasm_audio_sample_rate();
+    const rate = this.requireWasm().audioSampleRate();
     return rate > 0 ? rate : DEFAULT_AUDIO_SAMPLE_RATE;
   }
 
-  /** 仅当指针、长度或 WASM 内存变化时重建帧缓冲视图。 */
-  private updateFrameView(memory: ArrayBuffer, pointer: number, length: number): void {
-    if (
-      this.frameBuffer.buffer === memory
-      && this.frameViewPointer === pointer
-      && this.frameViewLength === length
-    ) return;
-    this.frameViewPointer = pointer;
-    this.frameViewLength = length;
-    this.frameBuffer = new Uint8Array(memory, pointer, length);
-  }
-
-  /** 仅当音频缓冲指针、长度或 WASM 内存变化时重建 PCM 视图。 */
-  private updateAudioView(memory: ArrayBuffer, pointer: number, length: number): void {
-    if (!pointer || length <= 0) {
-      if (this.audioSamples.length !== 0) this.audioSamples = new Int16Array(0);
-      this.audioViewPointer = 0;
-      this.audioViewLength = 0;
-      return;
-    }
-    if (
-      this.audioSamples.buffer === memory
-      && this.audioViewPointer === pointer
-      && this.audioViewLength === length
-    ) return;
-    this.audioViewPointer = pointer;
-    this.audioViewLength = length;
-    this.audioSamples = new Int16Array(memory, pointer, length);
-  }
-
   private resetRuntimeState(): void {
+    this.frameUploadView = null;
     this.region = 'unknown';
     this.frameNumber = 0;
     this.width = SNES_DEFAULT_WIDTH;
     this.height = SNES_DEFAULT_HEIGHT;
+    this.stride = SNES_DEFAULT_WIDTH;
     this.audioSampleRate = DEFAULT_AUDIO_SAMPLE_RATE;
     this.audioSamples = new Int16Array(0);
     this.frameBuffer = new Uint8Array(this.width * this.height * BYTES_PER_PIXEL);
-    this.frameViewPointer = 0;
-    this.frameViewLength = 0;
-    this.audioViewPointer = 0;
-    this.audioViewLength = 0;
+    this.frameDirty = false;
   }
 
   private requireWasm(): SnesWasmExports {
     if (!this.wasm) throw new SnesCoreError('NOT_INITIALIZED', 'SNES WASM is not initialized');
     return this.wasm;
   }
+}
 
-  private verifyExports(): void {
-    const wasm = this.requireWasm();
-    const memory = wasm.memory as WebAssembly.Memory | undefined;
-    if (!memory || !memory.buffer || typeof memory.buffer.byteLength !== 'number') {
-      throw new SnesCoreError('ABI_MISSING', 'SNES ABI is missing readable memory');
+/** 校验新构建的 `_analog_*` 导出并映射为可读方法；可选 ABI 保持函数存在性探测。 */
+function mapSnesWasmExports(raw: RawAnalogExports): SnesWasmExports {
+  const memory = raw?.memory;
+  if (!memory || !memory.buffer || typeof memory.buffer.byteLength !== 'number') {
+    throw new SnesCoreError('ABI_MISSING', 'Snes9x 2005 ABI is missing readable memory');
+  }
+  const required: Array<[string, unknown]> = [
+    ['_analog_init', raw._analog_init],
+    ['_analog_destroy', raw._analog_destroy],
+    ['_analog_load_rom', raw._analog_load_rom],
+    ['_analog_set_keys', raw._analog_set_keys],
+    ['_analog_run_frame', raw._analog_run_frame],
+    ['_analog_framebuffer', raw._analog_framebuffer],
+    ['_analog_width', raw._analog_width],
+    ['_analog_height', raw._analog_height],
+    ['_analog_stride', raw._analog_stride],
+    ['_analog_audio_sample_rate', raw._analog_audio_sample_rate],
+    ['_analog_audio_available', raw._analog_audio_available],
+    ['_analog_audio_read', raw._analog_audio_read],
+    ['_analog_save_state', raw._analog_save_state],
+    ['_analog_state_buffer', raw._analog_state_buffer],
+    ['_analog_state_size', raw._analog_state_size],
+    ['_analog_load_state', raw._analog_load_state],
+    ['_analog_save_battery', raw._analog_save_battery],
+    ['_analog_save_buffer', raw._analog_save_buffer],
+    ['_analog_save_size', raw._analog_save_size],
+    ['_analog_load_battery', raw._analog_load_battery],
+    ['_malloc', raw.malloc],
+    ['_free', raw.free],
+  ];
+  const missing = required.filter(([, fn]) => typeof fn !== 'function').map(([name]) => name);
+  if (missing.length > 0) {
+    throw new SnesCoreError('ABI_MISSING', `Snes9x 2005 ABI is missing exports: ${missing.join(', ')}`);
+  }
+  return {
+    memory,
+    init: raw._analog_init.bind(raw),
+    destroy: raw._analog_destroy.bind(raw),
+    free: raw.free.bind(raw),
+    malloc: raw.malloc.bind(raw),
+    loadRom: raw._analog_load_rom.bind(raw),
+    reset: typeof raw._analog_reset === 'function' ? raw._analog_reset.bind(raw) : undefined,
+    setKeys: raw._analog_set_keys.bind(raw),
+    setKeys2: typeof raw._analog_set_keys2 === 'function'
+      ? raw._analog_set_keys2.bind(raw)
+      : raw._analog_set_keys.bind(raw),
+    setVideoEnabled: typeof raw._analog_set_video_enabled === 'function' ? raw._analog_set_video_enabled.bind(raw) : undefined,
+    setAudioEnabled: typeof raw._analog_set_audio_enabled === 'function' ? raw._analog_set_audio_enabled.bind(raw) : undefined,
+    runFrame: raw._analog_run_frame.bind(raw),
+    framebuffer: raw._analog_framebuffer.bind(raw),
+    width: raw._analog_width.bind(raw),
+    height: raw._analog_height.bind(raw),
+    stride: raw._analog_stride.bind(raw),
+    videoUpdated: typeof raw._analog_video_updated === 'function' ? raw._analog_video_updated.bind(raw) : () => 1,
+    audioSampleRate: raw._analog_audio_sample_rate.bind(raw),
+    audioBuffer: typeof raw._analog_audio_buffer === 'function' ? raw._analog_audio_buffer.bind(raw) : undefined,
+    audioAvailable: raw._analog_audio_available.bind(raw),
+    audioRead: raw._analog_audio_read.bind(raw),
+    saveState: raw._analog_save_state.bind(raw),
+    stateBuffer: raw._analog_state_buffer.bind(raw),
+    stateSize: raw._analog_state_size.bind(raw),
+    loadState: raw._analog_load_state.bind(raw),
+    saveBattery: raw._analog_save_battery.bind(raw),
+    saveBuffer: raw._analog_save_buffer.bind(raw),
+    saveSize: raw._analog_save_size.bind(raw),
+    loadBattery: raw._analog_load_battery.bind(raw),
+    saveRtc: typeof raw._analog_save_rtc === 'function' ? raw._analog_save_rtc.bind(raw) : undefined,
+    rtcBuffer: typeof raw._analog_rtc_buffer === 'function' ? raw._analog_rtc_buffer.bind(raw) : undefined,
+    rtcSize: typeof raw._analog_rtc_size === 'function' ? raw._analog_rtc_size.bind(raw) : undefined,
+    loadRtc: typeof raw._analog_load_rtc === 'function' ? raw._analog_load_rtc.bind(raw) : undefined,
+    cheatAbiVersion: typeof raw._analog_cheat_abi_version === 'function' ? raw._analog_cheat_abi_version.bind(raw) : undefined,
+    cheatsApply: typeof raw._analog_cheats_apply === 'function' ? raw._analog_cheats_apply.bind(raw) : undefined,
+    cheatsClear: typeof raw._analog_cheats_clear === 'function' ? raw._analog_cheats_clear.bind(raw) : undefined,
+    readMemory: typeof raw._analog_read_memory === 'function' ? raw._analog_read_memory.bind(raw) : undefined,
+  };
+}
+
+/** 按 ROM 头区域码识别 PAL/NTSC；优先匹配 LoROM 后 HiROM 头并校验标题与校验和特征。 */
+function detectSnesRegion(rom: Uint8Array): SnesRegion {
+  const header = locateRomHeader(rom);
+  if (header < 0) return 'unknown';
+  const code = rom[header + 0x19];
+  if (code === 0 || code === 1) return 'ntsc';
+  if ((code >= 2 && code <= 12) || code === 18) return 'pal';
+  if (code >= 13) return 'ntsc';
+  return 'unknown';
+}
+
+/** 在 LoROM/HiROM 标准偏移中选出一个可用头；小 ROM 只有一个候选。 */
+function locateRomHeader(rom: Uint8Array): number {
+  const candidates = [0x7fc0, 0xffc0].filter((offset) => offset + 0x20 <= rom.length);
+  let best = -1;
+  let bestScore = -1;
+  for (const offset of candidates) {
+    let score = 0;
+    const complement = rom[offset + 0x1c] | (rom[offset + 0x1d] << 8);
+    const checksum = rom[offset + 0x1e] | (rom[offset + 0x1f] << 8);
+    if (((complement + checksum) & 0xffff) === 0xffff) score += 4;
+    let printable = 0;
+    for (let i = 0; i < 21; i += 1) {
+      const value = rom[offset + i];
+      if (value >= 0x20 && value <= 0x7e) printable += 1;
     }
-    const required: Array<keyof SnesWasmExports> = [
-      'malloc',
-      'free',
-      'snes_wasm_init',
-      'snes_wasm_dispose',
-      'snes_wasm_load_rom',
-      'snes_wasm_reset',
-      'snes_wasm_set_player_buttons',
-      'snes_wasm_run_frame',
-      'snes_wasm_framebuffer_ptr',
-      'snes_wasm_framebuffer_len',
-      'snes_wasm_framebuffer_width',
-      'snes_wasm_framebuffer_height',
-      'snes_wasm_audio_ptr',
-      'snes_wasm_audio_len',
-      'snes_wasm_audio_sample_rate',
-      'snes_wasm_audio_channels',
-      'snes_wasm_region',
-      'snes_wasm_frame_rate_micro',
-      'snes_wasm_capture_state',
-      'snes_wasm_state_ptr',
-      'snes_wasm_state_len',
-      'snes_wasm_restore_state',
-      'snes_wasm_battery_ptr',
-      'snes_wasm_battery_len',
-      'snes_wasm_load_battery',
-      'snes_wasm_rtc_ptr',
-      'snes_wasm_rtc_len',
-      'snes_wasm_load_rtc',
-    ];
-    const missing = required.filter((name) => typeof wasm[name] !== 'function');
-    if (missing.length > 0) {
-      throw new SnesCoreError('ABI_MISSING', `SNES ABI is missing exports: ${missing.join(', ')}`);
+    score += printable;
+    const mapMode = rom[offset + 0x15];
+    const hiRomCandidate = offset === 0xffc0;
+    const mapModeHiRom = (mapMode & 0x01) === 0x01;
+    if (hiRomCandidate === mapModeHiRom) score += 8;
+    if (score > bestScore) {
+      best = offset;
+      bestScore = score;
     }
   }
+  return best;
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/** 把公开 `SNES_INPUT` 位序转换为 Snes9x 2005 参考核心手柄位序。 */
+function toAnalogInputMask(mask: number): number {
+  let mapped = 0;
+  for (const item of ANALOG_INPUT_MAP) {
+    if ((mask & item.publicBit) !== 0) mapped |= item.coreBit;
+  }
+  return mapped;
 }
 
 export interface SnesWasmImportOptions {
-  /** Used by `clock_time_get` and stdio stubs to access WASI structs; filled in by the host after instantiation. */
+  /** 实例化后回填的 WASM 内存；Emscripten 扩容回调依赖它。 */
   getMemory?: () => WebAssembly.Memory | null | undefined;
-  /** Host clock in milliseconds; defaults to Date.now. */
+  /** 宿主时钟（毫秒），默认 Date.now。 */
   now?: () => number;
 }
 
 /**
- * Host stubs required by Emscripten standalone WASM.
- * These stubs only satisfy the PocketSNES subset without filesystem, dynamic linking or threads.
+ * 生成 Snes9x 2005 参考核心所需的 Emscripten 最小宿主导入。
+ * 模块 `a` 的 a-e 分别对应 fd_write、内存扩容、两个固定 errno 桩和 Date.now。
  */
 export function createSnesWasmImports(
   options: SnesWasmImportOptions = {},
 ): WebAssembly.Imports {
-  const noop = (): void => {};
-  const getMemory = options.getMemory ?? (() => null);
+  let boundMemory: WebAssembly.Memory | null = null;
   const now = options.now ?? (() => Date.now());
-  const clockTimeGet = (_clockId: number, _precision: bigint, timePointer: number): number => {
+  const getMemory = (): WebAssembly.Memory | null => options.getMemory?.() ?? boundMemory;
+  const resizeHeap = (newSize: number): number => {
     const memory = getMemory();
-    if (!memory || !timePointer) return 0;
+    if (!memory) return 0;
     try {
-      const bytes = new BigUint64Array(memory.buffer, timePointer, 1);
-      bytes[0] = BigInt(Math.floor(now())) * 1_000_000n;
-    } catch {
-      return 0;
-    }
-    return 0;
-  };
-  const fdWrite = (
-    _fd: number,
-    iovs: number,
-    iovsLength: number,
-    writtenPointer: number,
-  ): number => {
-    const memory = getMemory();
-    if (!memory) return 8;
-    try {
-      const view = new DataView(memory.buffer);
-      let total = 0;
-      for (let i = 0; i < iovsLength; i += 1) {
-        total += view.getUint32(iovs + i * 8 + 4, true);
+      const currentBytes = memory.buffer.byteLength;
+      const requestedBytes = Math.max(currentBytes, Math.ceil(newSize / WASM_PAGE_BYTES) * WASM_PAGE_BYTES);
+      if (requestedBytes > currentBytes) {
+        memory.grow((requestedBytes - currentBytes) / WASM_PAGE_BYTES);
       }
-      if (writtenPointer) view.setUint32(writtenPointer, total, true);
+      return 1;
+    } catch {
       return 0;
-    } catch {
-      return 8;
     }
   };
-  const writeZeroU32 = (pointer: number): number => {
-    const memory = getMemory();
-    if (!memory || !pointer) return 0;
-    try {
-      new DataView(memory.buffer).setUint32(pointer, 0, true);
-    } catch {
-      return 8;
-    }
-    return 0;
-  };
-  const fdRead = (
-    _fd: number,
-    _iovs: number,
-    _length: number,
-    resultPointer: number,
-  ): number => writeZeroU32(resultPointer);
-  const environSizesGet = (countPointer: number, sizePointer: number): number => {
-    const a = writeZeroU32(countPointer);
-    if (a !== 0) return a;
-    return writeZeroU32(sizePointer);
-  };
-  return {
+  const imports: MemoryBindableImports = {
     env: {
-      emscripten_notify_memory_growth: noop,
-      __assert_fail: (): never => {
-        throw new Error('SNES WASM assertion failed');
-      },
-      __syscall_ftruncate64: (): number => 0,
-      __syscall_fadvise64: (): number => 0,
-      __syscall_unlinkat: (): number => 0,
-      __syscall_rmdir: (): number => 0,
-      __syscall_renameat: (): number => 0,
-      __syscall_getdents64: (): number => 0,
-      __syscall_fchmodat2: (): number => 0,
-    },
-    wasi_snapshot_preview1: {
-      fd_write: fdWrite,
-      fd_read: fdRead,
-      fd_close: (): number => 0,
-      fd_seek: (): number => 0,
-      fd_fdstat_get: (): number => 0,
-      fd_prestat_get: (): number => 0,
-      fd_prestat_dir_name: (): number => 0,
-      environ_sizes_get: environSizesGet,
-      environ_get: (): number => 0,
-      clock_time_get: clockTimeGet,
-      random_get: (): number => 0,
-      proc_exit: noop,
+      emscripten_date_now: (): number => now(),
+      emscripten_resize_heap: resizeHeap,
     },
   };
+  Object.defineProperty(imports, MEMORY_BINDING, {
+    value: (memory: WebAssembly.Memory): void => {
+      boundMemory = memory;
+    },
+  });
+  return imports;
 }
 
 /**
- * Instantiate PocketSNES from binary for Web, Node tests and custom hosts.
+ * 从二进制实例化 Snes9x 2005，并把内存绑定回导入闭包以支持堆扩容。
  */
 export async function instantiateSnesWasm(
   binary: BufferSource,
   imports?: WebAssembly.Imports,
 ): Promise<WebAssembly.Instance> {
-  let memory: WebAssembly.Memory | null = null;
-  const resolvedImports = imports ?? createSnesWasmImports({
-    getMemory: () => memory,
-  });
+  const resolvedImports = (imports ?? createSnesWasmImports()) as MemoryBindableImports;
   const result = await WebAssembly.instantiate(binary, resolvedImports);
-  const instance = result.instance;
+  const instance = 'instance' in result ? result.instance : result;
   const candidate = instance.exports.memory as WebAssembly.Memory | undefined;
-  if (candidate && candidate.buffer) memory = candidate;
+  if (candidate && candidate.buffer) {
+    resolvedImports[MEMORY_BINDING]?.(candidate);
+  }
   return instance;
 }

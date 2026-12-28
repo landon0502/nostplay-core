@@ -14,11 +14,12 @@ const requiredFiles = [
   'licenses/libretro-common-MIT.txt',
   'dist/index.js',
   'dist/index.d.ts',
-  'native/snes_wasm.cpp',
-  'third_party/snes9x2002/pocket-snes-wasm.patch',
+  'src/index.ts',
+  'native/snes_wasm.c',
   'tsconfig.json',
   'wasm/snes.sha256',
   'wasm/snes.wasm',
+  'wasm/snes.wasm.br',
 ];
 
 if (pkg.name !== '@nostplay/sfc-core') {
@@ -56,7 +57,12 @@ const checksum = await readFile(new URL('wasm/snes.sha256', root), 'utf8');
 if (!checksum.startsWith(`${sha256}  snes.wasm`)) {
   throw new Error('wasm/snes.sha256 does not match the packaged WASM');
 }
+const wasmBr = await readFile(new URL('wasm/snes.wasm.br', root));
+const brSha256 = createHash('sha256').update(wasmBr).digest('hex');
+if (!source.includes(brSha256)) throw new Error('SOURCE.md does not contain the Brotli WASM SHA-256');
 
 console.log(`verified ${pkg.name}@${pkg.version}`);
 console.log(`snes.wasm sha256=${sha256}`);
 console.log(`snes.wasm bytes=${wasm.byteLength}`);
+console.log(`snes.wasm.br sha256=${brSha256}`);
+console.log(`snes.wasm.br bytes=${wasmBr.byteLength}`);

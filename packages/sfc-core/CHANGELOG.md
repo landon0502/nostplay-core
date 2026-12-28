@@ -1,25 +1,47 @@
 # @nostplay/sfc-core
 
-## Unreleased
+## 2.2.0
 
-### Patch Changes
+### Minor Changes
 
-- Switch the WebAssembly core from Snes9x to PocketSNES (`libretro/snes9x2002`,
-  a Snes9x 1.39 port optimized for low-power devices). In local Node
-  benchmarks the new core is roughly 2x faster on typical 2D titles, with
-  similar speed on SuperFX titles.
-- Add local compatibility fixes for snes9x2002: support 7/8 MiB ROMs
-  (`MAX_ROM_SIZE` 12 MiB), standard PAL region detection, and ExHiROM mapping
-  (e.g. Fire Emblem 4).
-- Update NTSC/PAL frame-rate constants and reporting to the snes9x2002 timing
-  (about 59.9227 fps / 50.3197 fps).
-- Cheat ABI v1 now validates Pro Action Replay and Game Genie codes with the
-  snes9x2002 converters and uses the native `S9xAddCheat` list (75 codes
-  maximum).
-- RTC battery queries return `null` because snes9x2002's libretro glue does
-  not expose `RETRO_MEMORY_RTC`; S-RTC state is still included in snapshots.
-- Reduced packaged WASM size to about 659 KiB and removed the unused
-  `snes_ntsc` license file.
+- Emit compact RGB565 frames directly from the Snes9x 2005 core for zero-copy
+  RGB565 texture upload (no per-pixel color lookup in WASM); `getFrameBuffer()`
+  converts to RGBA8888 only when explicitly requested.
+- Expose `_analog_audio_buffer` so the wrapper reads PCM directly from the
+  reusable WASM audio buffer without the extra `_analog_audio_read` copy.
+
+## 2.1.0
+
+### Minor Changes
+
+- Add native cheat ABI (`_analog_cheat_*`, `_analog_read_memory`) using the
+  Snes9x 2005 Action Replay / Game Genie engine with atomic replacement.
+- Add RTC battery memory ABI (`_analog_save_rtc`, `_analog_rtc_buffer`,
+  `_analog_rtc_size`, `_analog_load_rtc`) for S-RTC and SPC7110 RTC games.
+- Add video/audio frame control and reset ABI (`_analog_set_video_enabled`,
+  `_analog_set_audio_enabled`, `_analog_video_updated`, `_analog_reset`).
+- Rebuild Snes9x 2005 with function/data sections, section garbage collection
+  and stripping (LTO disabled and Binaryen `--roundtrip` LEB canonicalization applied to
+  avoid `LEB encoded value overflow` in WeChat device WASM runtimes); use LUT RGB565→RGBA8888 conversion into compact rows and
+  expose a zero-copy WASM frame view for texture upload; add local adapter
+  source `native/snes_wasm.c`.
+
+## 2.0.0
+
+### Major Changes
+
+- Switch the WebAssembly core to Snes9x 2005 (`libretro/snes9x2005`,
+  commit `a79dfe9`) using the reference `_analog_*` ABI: packed RGBA8888
+  framebuffer with stride-aware lazy copy, 32040Hz stereo S16 PCM through a
+  reusable WASM audio buffer, save states and SRAM battery saves.
+- Update the Emscripten host imports to the reference core's minimal module
+  `a` contract (heap resize callback, stdio stub, fixed errno stubs and host
+  clock).
+- Add `wasm/snes.wasm.br` for WeChat native Brotli loading.
+- Update NTSC/PAL frame-rate constants to Snes9x 2005 timing (about 60.0985
+  fps / 50.4673 fps) and detect PAL from the ROM header.
+- Native cheat ABI and RTC battery memory are not exposed by this core build;
+  RTC queries return `null` and cheat calls report `CHEAT_UNAVAILABLE`.
 
 ## 1.0.1
 
@@ -34,12 +56,3 @@
 - Initial release: host-agnostic Snes9x WebAssembly runtime for Super Nintendo
   Entertainment System emulation, with browser and WeChat mini-game host
   injection.
-- Adds in-memory `.sfc` / `.smc` ROM loading, dynamic 256x224 (up to hi-res)
-  RGBA8888 output, 32040 Hz stereo S16 PCM, two-player 12-button input, NTSC/PAL
-  region and frame-rate reporting, savestates, SRAM battery saves, RTC saves
-  and atomic cheat ABI v1.
-- Builds as a standalone, single-threaded, fixed-memory WASM with standard
-  Snes9x special chip support and no filesystem dependency.
-- Adds package verification and corresponding-source archive tooling.
-- Note: Snes9x is distributed under the non-commercial/personal-use Snes9x
-  license; see `LICENSE` and `NOTICE.md`.

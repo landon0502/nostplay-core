@@ -1,13 +1,13 @@
 # Open Source Notice
 
-`@nostplay/sfc-core` is an independent package derived from PocketSNES
-(Snes9x 2002, <https://github.com/libretro/snes9x2002>), pinned at commit
-`42779d0fae5da7cb66a5fef21f504a079078d91a`. It is not an official Snes9x or
-PocketSNES release.
+`@nostplay/sfc-core` is an independent package wrapping Snes9x 2005
+(<https://github.com/libretro/snes9x2005>), pinned at commit
+`a79dfe9047e7fec58808aefe48ad2bf499c7af11`. It is not an official Snes9x or
+libretro release.
 
 ## Licensing summary
 
-- Snes9x / PocketSNES source: the Snes9x license in `LICENSE`. It permits use,
+- Snes9x 2005 source: the Snes9x license in `LICENSE`. It permits use,
   copying, modification and distribution in binary and source forms **for
   non-commercial purposes only**, and states that Snes9x is freeware for
   **personal use only**. Commercial users must seek permission from the
