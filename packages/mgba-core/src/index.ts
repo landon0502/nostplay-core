@@ -41,6 +41,7 @@ export const MGBA_CHEAT_ENTRY_LIMIT = 256;
 
 const AUDIO_CHANNELS = 2;
 const BYTES_PER_PIXEL = 4;
+const EMPTY_AUDIO = new Int16Array(0);
 const MAX_VIDEO_WIDTH = 256;
 const MAX_VIDEO_HEIGHT = 224;
 
@@ -171,7 +172,7 @@ export class MgbaCore {
   private readonly options: MgbaCoreOptions;
   private wasm: MgbaWasmExports | null = null;
   private frameBuffer = new Uint8Array(MGBA_GBA_WIDTH * MGBA_GBA_HEIGHT * BYTES_PER_PIXEL);
-  private audioSamples = new Int16Array(0);
+  private audioSamples: Int16Array = EMPTY_AUDIO;
   private width = MGBA_GBA_WIDTH;
   private height = MGBA_GBA_HEIGHT;
   private audioSampleRate = 32_768;
@@ -299,13 +300,26 @@ export class MgbaCore {
     }
     this.width = width;
     this.height = height;
-    this.frameBuffer = new Uint8Array(wasm.memory.buffer, framePointer, frameLength);
+    const memory = wasm.memory.buffer;
+    if (
+      !(this.frameBuffer.buffer === memory
+        && this.frameBuffer.byteOffset === framePointer
+        && this.frameBuffer.length === frameLength)
+    ) {
+      this.frameBuffer = new Uint8Array(memory, framePointer, frameLength);
+    }
 
     const audioPointer = wasm.mgba_wasm_audio_ptr();
     const audioLength = wasm.mgba_wasm_audio_len();
-    this.audioSamples = audioPointer && audioLength > 0
-      ? new Int16Array(wasm.memory.buffer, audioPointer, audioLength)
-      : new Int16Array(0);
+    if (!audioPointer || audioLength <= 0) {
+      this.audioSamples = EMPTY_AUDIO;
+    } else if (
+      !(this.audioSamples.buffer === memory
+        && this.audioSamples.byteOffset === audioPointer
+        && this.audioSamples.length === audioLength)
+    ) {
+      this.audioSamples = new Int16Array(memory, audioPointer, audioLength);
+    }
     this.audioSampleRate = wasm.mgba_wasm_audio_sample_rate();
     this.frameNumber += 1;
     const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -325,6 +339,21 @@ export class MgbaCore {
   /** Return the latest RGBA8888 framebuffer; invalidated after the next `runFrame`. */
   getFrameBuffer(): Uint8Array {
     return this.frameBuffer;
+  }
+
+  /** Return a directly uploadable RGBA8888 WASM view (zero-copy for Cocos Texture2D). */
+  getFrameUploadBuffer(): Uint8Array {
+    return this.frameBuffer;
+  }
+
+  /** mGBA adapter currently emits standard RGBA8888 frames. */
+  getFrameFormat(): 'rgba8888' {
+    return 'rgba8888';
+  }
+
+  /** Return the mGBA WASM linear memory size in bytes. */
+  getMemoryBytes(): number {
+    return this.wasm?.memory.buffer.byteLength ?? 0;
   }
 
   /** Return the latest interleaved stereo S16 PCM; invalidated after the next `runFrame`. */
@@ -546,7 +575,7 @@ export class MgbaCore {
     this.system = system;
     this.frameNumber = 0;
     this.audioSampleRate = 32_768;
-    this.audioSamples = new Int16Array(0);
+    this.audioSamples = EMPTY_AUDIO;
     if (system === 'gb' || system === 'gbc') {
       this.width = MGBA_GB_WIDTH;
       this.height = MGBA_GB_HEIGHT;

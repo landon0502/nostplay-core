@@ -82,6 +82,9 @@ test('runs a GBA ROM, round-trips state and reports video/audio formats', async 
     assert.equal(frame.audioSampleRate, 32_768);
     assert.equal(frame.audioChannels, 2);
     assert.equal(core.getFrameBuffer().byteLength, 240 * 160 * 4);
+    assert.equal(core.getFrameUploadBuffer().byteLength, 240 * 160 * 4);
+    assert.equal(core.getFrameFormat(), 'rgba8888');
+    assert.ok(core.getMemoryBytes() >= 64 * 1024 * 1024);
     assert.ok(core.getAudioSamples().length > 0);
     assert.equal(frame.audioFrameCount, core.getAudioSamples().length / 2);
 

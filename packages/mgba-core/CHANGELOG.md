@@ -1,5 +1,14 @@
 # @nostplay/mgba-core
 
+## 1.1.0
+
+### Minor Changes
+
+- Cache framebuffer and PCM TypedArray views across frames instead of recreating
+  wrappers every `runFrame`.
+- Add `getFrameUploadBuffer()`, `getFrameFormat()` and `getMemoryBytes()` helpers
+  for zero-copy texture upload and runtime memory diagnostics.
+
 ## 1.0.0
 
 ### Major Changes
