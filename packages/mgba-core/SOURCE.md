@@ -56,7 +56,7 @@ flags (`LIBMGBA_ONLY=ON`, static library, `M_CORE_GBA=ON`, `M_CORE_GB=ON`,
 `-msign-ext -mmutable-globals -mbulk-memory -mnontrapping-fptoint`,
 `-ffunction-sections -fdata-sections`), producing both the scalar core and a
 `-msimd128` SIMD variant. Both artifacts are linked with `--gc-sections --strip-all`,
-`INITIAL_MEMORY=67108864`, `STACK_SIZE=1048576` and an explicit export list,
+`ALLOW_MEMORY_GROWTH=1`, `INITIAL_MEMORY=67108864`, `MAXIMUM_MEMORY=134217728` (overridable via `MGBA_WASM_INITIAL_MEMORY_MB` / `MGBA_WASM_MAXIMUM_MEMORY_MB`), `STACK_SIZE=1048576` and an explicit export list,
 then optimized and canonicalized with Binaryen `-O3` so WeChat device WASM
 runtimes do not hit padded-LEB parsing errors. The ARM direct-dispatch patch is
 included in `native/arm-dispatch/` and applied by
@@ -67,17 +67,17 @@ binary distribution.
 ## Packaged binary
 
 - Artifact: `wasm/mgba.wasm` (GBA scalar)
-  - SHA-256: `c925f6af4f97119e8bbd6d6175ab2aafd4b57a0fec2ca1a36c95ea7da313f532`
-  - Size: 638,384 bytes (Brotli q11: 143,096 bytes)
+  - SHA-256: `13933dd49968095bb18609f5e2a4bb484543006a8a11a48527046fe742100baa`
+  - Size: 638384 bytes (Brotli q11: 143,096 bytes)
 - Artifact: `wasm/mgba-simd.wasm` (GBA WebAssembly SIMD128 variant)
-  - SHA-256: `17d82200ca408c17dcebf0013ac9fdc1651b7e2fba0471d5f596998b2b4af291`
-  - Size: 648,038 bytes (Brotli q11: 144,971 bytes)
+  - SHA-256: `48c568d0ff7666986026b7ce5c9fcf4d9b63a49a450050da97b0682b0945f953`
+  - Size: 648038 bytes (Brotli q11: 144,971 bytes)
 - Artifact: `wasm/mgba-gb.wasm` (GB/GBC scalar)
-  - SHA-256: `62eae30ee6651b566f6a22ea23156636e08629fadc731d5b1e96c85e0486b838`
-  - Size: 284,588 bytes (Brotli q11: 104,511 bytes)
+  - SHA-256: `5d512d1cac7e27a1a0fc2e4f96da389278aa4c8e2adf16cda3519fe8ac25db98`
+  - Size: 284588 bytes (Brotli q11: 104,511 bytes)
 - Artifact: `wasm/mgba-gb-simd.wasm` (GB/GBC WebAssembly SIMD128 variant)
-  - SHA-256: `7d60fc944d9e8054ade28c6e04664d67f1ee01bf849bc274948b3e1e64eed42b`
-  - Size: 287,479 bytes (Brotli q11: 105,035 bytes)
+  - SHA-256: `593385a487c2e4a9d5e43ef00f2d6a50a47f2b58821c695b6524b15bcd4aef8d`
+  - Size: 287479 bytes (Brotli q11: 105,035 bytes)
 
 ## Complete source archive for a release
 

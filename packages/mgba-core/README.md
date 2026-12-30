@@ -165,7 +165,7 @@ const core = new MgbaCore({ instantiate: async () => instance });
 ```
 
 `mgba.wasm` is a standalone single-threaded WASM (`STANDALONE_WASM=1`,
-`FILESYSTEM=0`, no threads/SharedArrayBuffer, 64MB fixed initial memory), so it
+`FILESYSTEM=0`, no threads/SharedArrayBuffer, 64MB initial memory growing up to 128MB; override at build time with `MGBA_WASM_INITIAL_MEMORY_MB` / `MGBA_WASM_MAXIMUM_MEMORY_MB`), so it
 can be placed in a mini-game subpackage and instantiated via
 `WXWebAssembly.instantiate`.
 

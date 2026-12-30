@@ -195,8 +195,14 @@ export class MgbaCore {
   async initialize(): Promise<void> {
     if (this.wasm) return;
     this.options.onStage?.('wasm-instantiating');
-    const instance = await this.options.instantiate(createMgbaWasmImports());
+    // 供宿主直接使用传入 imports 时，内存增长回调也能拿到实例创建后的 memory。
+    let memory: WebAssembly.Memory | null = null;
+    const instance = await this.options.instantiate(createMgbaWasmImports({
+      getMemory: () => memory,
+    }));
     this.wasm = instance.exports as unknown as MgbaWasmExports;
+    const candidate = this.wasm.memory as WebAssembly.Memory | undefined;
+    if (candidate && candidate.buffer) memory = candidate;
     this.verifyExports();
     // Emscripten standalone WASM must run static constructors before calling core exports.
     this.wasm._initialize?.();

@@ -299,3 +299,24 @@ test('supports host-provided WXWebAssembly-style instantiate factory', async () 
     core.dispose();
   }
 });
+
+
+test('loads a full-size 32 MiB GBA ROM without exhausting fixed WASM memory', async () => {
+  const core = new MgbaCore({
+    instantiate: (imports) => instantiateMgbaWasm(wasmBytes, imports),
+  });
+  try {
+    await core.initialize();
+    const rom = new Uint8Array(32 * 1024 * 1024);
+    rom.set([0xfe, 0xff, 0xff, 0xea], 0);
+    rom[0xb2] = 0x96;
+    core.loadRom(rom);
+    const frame = core.runFrame(0);
+    assert.equal(frame.system, 'gba');
+    assert.equal(frame.width, 240);
+    assert.equal(frame.height, 160);
+    assert.ok(core.getMemoryBytes() > 64 * 1024 * 1024);
+  } finally {
+    core.dispose();
+  }
+});

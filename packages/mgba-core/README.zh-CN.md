@@ -155,7 +155,7 @@ const core = new MgbaCore({ instantiate: async () => instance });
 ```
 
 `mgba.wasm` 是独立单线程 WASM（`STANDALONE_WASM=1`、`FILESYSTEM=0`、无线程/
-SharedArrayBuffer、固定 64MB 初始内存），可放在小游戏分包中并通过
+SharedArrayBuffer、初始 64MB 内存并按需增长至 128MB，构建时可用 `MGBA_WASM_INITIAL_MEMORY_MB` / `MGBA_WASM_MAXIMUM_MEMORY_MB` 覆盖），可放在小游戏分包中并通过
 `WXWebAssembly.instantiate` 实例化。
 
 ## API 契约

@@ -1,5 +1,23 @@
 # @nostplay/mgba-core
 
+## 1.0.3
+
+### Patch Changes
+
+- Switch all WASM variants to growable linear memory (`ALLOW_MEMORY_GROWTH=1`,
+  64 MiB initial, 128 MiB maximum) so 32 MiB GBA ROMs load on WeChat while
+  staying within the WXWebAssembly linear-memory limit.
+- Bind the instance memory into the core-provided WASM imports so
+  `emscripten_resize_heap` can grow memory for hosts that forward imports.
+
+## 1.0.2
+
+### Patch Changes
+
+- Increase the fixed WASM linear memory from 64 MiB to 256 MiB for all
+  variants, so full-size 32 MiB GBA ROMs have headroom during loading and can
+  run without `ROM_LOAD_FAILED` or memory out-of-bounds errors.
+
 ## 1.0.1
 
 ### Minor Changes

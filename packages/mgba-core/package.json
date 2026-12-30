@@ -1,6 +1,6 @@
 {
   "name": "@nostplay/mgba-core",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "Host-agnostic mGBA Libretro-compatible WebAssembly runtime for GBA, GB and GBC emulation.",
   "type": "module",
   "main": "./dist/index.js",
