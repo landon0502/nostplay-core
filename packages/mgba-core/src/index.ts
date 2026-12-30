@@ -1,6 +1,6 @@
 /**
  * Module responsibility: provide an mGBA WASM runtime independent of Cocos, WeChat or Node.
- * The host only injects the WASM instantiate factory; this module handles GBA/GB/GBC ROMs, input, RGBA frames,
+ * The host only injects the WASM instantiate factory; this module handles GBA/GB/GBC ROMs, input, RGB565 frames,
  * PCM, snapshots, battery saves, BIOS and cheat ABI. Only one thread may drive it after instantiation.
  */
 
@@ -40,7 +40,7 @@ export const MGBA_CHEAT_ABI_VERSION = 1;
 export const MGBA_CHEAT_ENTRY_LIMIT = 256;
 
 const AUDIO_CHANNELS = 2;
-const BYTES_PER_PIXEL = 4;
+const BYTES_PER_PIXEL = 2;
 const EMPTY_AUDIO = new Int16Array(0);
 const MAX_VIDEO_WIDTH = 256;
 const MAX_VIDEO_HEIGHT = 224;
@@ -141,6 +141,9 @@ interface MgbaWasmExports {
   mgba_wasm_reset(): number;
   mgba_wasm_set_player_buttons(port: number, mask: number): void;
   mgba_wasm_run_frame(): number;
+  mgba_wasm_set_video_enabled?(enabled: number): void;
+  mgba_wasm_set_audio_enabled?(enabled: number): void;
+  mgba_wasm_video_updated?(): number;
   mgba_wasm_framebuffer_ptr(): number;
   mgba_wasm_framebuffer_len(): number;
   mgba_wasm_framebuffer_width(): number;
@@ -161,6 +164,8 @@ interface MgbaWasmExports {
   mgba_wasm_cheats_apply?(pointer: number, length: number): number;
   mgba_wasm_cheats_clear?(): void;
   mgba_wasm_dispose(): void;
+  mgba_wasm_step?(inputMask: number): number;
+  mgba_wasm_meta_ptr?(): number;
 }
 
 /**
@@ -179,6 +184,8 @@ export class MgbaCore {
   private frameNumber = 0;
   private system: MgbaSystem = 'unknown';
   private loaded = false;
+  private metaView: Int32Array | null = null;
+  private metaBuffer: ArrayBuffer | null = null;
 
   constructor(options: MgbaCoreOptions) {
     this.options = options;
@@ -267,6 +274,26 @@ export class MgbaCore {
     this.frameNumber = 0;
   }
 
+  /** 返回原生步进使用的元数据视图；旧 ABI 不含合并步进导出时返回 null。 */
+  private getMetaView(wasm: MgbaWasmExports): Int32Array | null {
+    if (typeof wasm.mgba_wasm_step !== 'function'
+      || typeof wasm.mgba_wasm_meta_ptr !== 'function') {
+      return null;
+    }
+    const pointer = wasm.mgba_wasm_meta_ptr();
+    if (!pointer) return null;
+    const buffer = wasm.memory.buffer;
+    if (
+      !this.metaView
+      || this.metaBuffer !== buffer
+      || this.metaView.byteOffset !== pointer
+    ) {
+      this.metaBuffer = buffer;
+      this.metaView = new Int32Array(buffer, pointer, 8);
+    }
+    return this.metaView;
+  }
+
   /**
    * Run one logical frame; input mask uses `MGBA_INPUT` bit order.
    * Returned frame and audio views are overwritten next frame.
@@ -275,38 +302,111 @@ export class MgbaCore {
     const wasm = this.requireWasm();
     if (!this.loaded) throw new MgbaCoreError('NOT_LOADED', 'mGBA ROM is not loaded');
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const meta = this.getMetaView(wasm);
+    if (meta) {
+      const stepStatus = wasm.mgba_wasm_step!(inputMask & 0x3ff);
+      if (stepStatus !== STATUS.OK) {
+        throw new MgbaCoreError('FRAME_FAILED', `mGBA frame failed: ${stepStatus}`);
+      }
+      const videoUpdated = meta[0] !== 0;
+      const memory = wasm.memory.buffer;
+      const width = videoUpdated ? meta[1] : this.width;
+      const height = videoUpdated ? meta[2] : this.height;
+      if (videoUpdated) {
+        const framePointer = meta[3];
+        const frameLength = meta[4];
+        const validWidth = meta[1];
+        const validHeight = meta[2];
+        if (
+          validWidth <= 0
+          || validHeight <= 0
+          || validWidth > MAX_VIDEO_WIDTH
+          || validHeight > MAX_VIDEO_HEIGHT
+          || frameLength !== validWidth * validHeight * BYTES_PER_PIXEL
+          || !framePointer
+        ) {
+          throw new MgbaCoreError(
+            'FRAME_FAILED',
+            `mGBA invalid framebuffer: ${validWidth}x${validHeight} pointer=${framePointer} length=${frameLength}`,
+          );
+        }
+        this.width = validWidth;
+        this.height = validHeight;
+        if (
+          !(this.frameBuffer.buffer === memory
+            && this.frameBuffer.byteOffset === framePointer
+            && this.frameBuffer.length === frameLength)
+        ) {
+          this.frameBuffer = new Uint8Array(memory, framePointer, frameLength);
+        }
+      }
+      const audioPointer = meta[5];
+      const audioLength = meta[6];
+      if (!audioPointer || audioLength <= 0) {
+        this.audioSamples = EMPTY_AUDIO;
+      } else if (
+        !(this.audioSamples.buffer === memory
+          && this.audioSamples.byteOffset === audioPointer
+          && this.audioSamples.length === audioLength)
+      ) {
+        this.audioSamples = new Int16Array(memory, audioPointer, audioLength);
+      }
+      this.audioSampleRate = meta[7];
+      this.frameNumber += 1;
+      const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      return {
+        frameNumber: this.frameNumber,
+        videoUpdated,
+        width,
+        height,
+        audioFrameCount: this.audioSamples.length / AUDIO_CHANNELS,
+        audioSampleRate: this.audioSampleRate,
+        audioChannels: AUDIO_CHANNELS,
+        timingMs: ended - started,
+        system: this.system,
+      };
+    }
     wasm.mgba_wasm_set_player_buttons(0, inputMask & 0x3ff);
     const status = wasm.mgba_wasm_run_frame();
     if (status !== STATUS.OK) {
       throw new MgbaCoreError('FRAME_FAILED', `mGBA frame failed: ${status}`);
     }
 
-    const framePointer = wasm.mgba_wasm_framebuffer_ptr();
-    const frameLength = wasm.mgba_wasm_framebuffer_len();
-    const width = wasm.mgba_wasm_framebuffer_width();
-    const height = wasm.mgba_wasm_framebuffer_height();
-    if (
-      width <= 0
-      || height <= 0
-      || width > MAX_VIDEO_WIDTH
-      || height > MAX_VIDEO_HEIGHT
-      || frameLength !== width * height * BYTES_PER_PIXEL
-      || !framePointer
-    ) {
-      throw new MgbaCoreError(
-        'FRAME_FAILED',
-        `mGBA invalid framebuffer: ${width}x${height} pointer=${framePointer} length=${frameLength}`,
-      );
-    }
-    this.width = width;
-    this.height = height;
+    const videoUpdated = typeof wasm.mgba_wasm_video_updated === 'function'
+      ? wasm.mgba_wasm_video_updated() !== 0
+      : true;
     const memory = wasm.memory.buffer;
-    if (
-      !(this.frameBuffer.buffer === memory
-        && this.frameBuffer.byteOffset === framePointer
-        && this.frameBuffer.length === frameLength)
-    ) {
-      this.frameBuffer = new Uint8Array(memory, framePointer, frameLength);
+    const width = videoUpdated
+      ? wasm.mgba_wasm_framebuffer_width()
+      : this.width;
+    const height = videoUpdated
+      ? wasm.mgba_wasm_framebuffer_height()
+      : this.height;
+    if (videoUpdated) {
+      const framePointer = wasm.mgba_wasm_framebuffer_ptr();
+      const frameLength = wasm.mgba_wasm_framebuffer_len();
+      if (
+        width <= 0
+        || height <= 0
+        || width > MAX_VIDEO_WIDTH
+        || height > MAX_VIDEO_HEIGHT
+        || frameLength !== width * height * BYTES_PER_PIXEL
+        || !framePointer
+      ) {
+        throw new MgbaCoreError(
+          'FRAME_FAILED',
+          `mGBA invalid framebuffer: ${width}x${height} pointer=${framePointer} length=${frameLength}`,
+        );
+      }
+      this.width = width;
+      this.height = height;
+      if (
+        !(this.frameBuffer.buffer === memory
+          && this.frameBuffer.byteOffset === framePointer
+          && this.frameBuffer.length === frameLength)
+      ) {
+        this.frameBuffer = new Uint8Array(memory, framePointer, frameLength);
+      }
     }
 
     const audioPointer = wasm.mgba_wasm_audio_ptr();
@@ -325,7 +425,7 @@ export class MgbaCore {
     const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
     return {
       frameNumber: this.frameNumber,
-      videoUpdated: true,
+      videoUpdated,
       width,
       height,
       audioFrameCount: this.audioSamples.length / AUDIO_CHANNELS,
@@ -336,19 +436,34 @@ export class MgbaCore {
     };
   }
 
-  /** Return the latest RGBA8888 framebuffer; invalidated after the next `runFrame`. */
+  /** Return the latest RGB565 framebuffer; invalidated after the next `runFrame`. */
   getFrameBuffer(): Uint8Array {
     return this.frameBuffer;
   }
 
-  /** Return a directly uploadable RGBA8888 WASM view (zero-copy for Cocos Texture2D). */
+  /** Return a directly uploadable RGB565 WASM view (zero-copy for Cocos Texture2D). */
   getFrameUploadBuffer(): Uint8Array {
     return this.frameBuffer;
   }
 
-  /** mGBA adapter currently emits standard RGBA8888 frames. */
-  getFrameFormat(): 'rgba8888' {
-    return 'rgba8888';
+  /** mGBA 使用 16 位 RGB565 帧缓冲，可由 JS 零拷贝上传纹理。 */
+  getFrameFormat(): 'rgb565' {
+    return 'rgb565';
+  }
+
+  /** 返回当前核心实际具备的 ABI 能力，用于宿主诊断加载路径。 */
+  getAbiFeatures(): {
+    combinedStep: boolean;
+    nativeVideoToggle: boolean;
+    nativeAudioToggle: boolean;
+  } {
+    const wasm = this.wasm;
+    return {
+      combinedStep: typeof wasm?.mgba_wasm_step === 'function'
+        && typeof wasm?.mgba_wasm_meta_ptr === 'function',
+      nativeVideoToggle: typeof wasm?.mgba_wasm_set_video_enabled === 'function',
+      nativeAudioToggle: typeof wasm?.mgba_wasm_set_audio_enabled === 'function',
+    };
   }
 
   /** Return the mGBA WASM linear memory size in bytes. */
@@ -359,6 +474,21 @@ export class MgbaCore {
   /** Return the latest interleaved stereo S16 PCM; invalidated after the next `runFrame`. */
   getAudioSamples(): Int16Array {
     return this.audioSamples;
+  }
+
+  /** Toggle native video capture; skipped frames keep the previous frame buffer. */
+  setVideoEnabled(enabled: boolean): void {
+    if (typeof this.wasm?.mgba_wasm_set_video_enabled === 'function') {
+      this.wasm.mgba_wasm_set_video_enabled(enabled ? 1 : 0);
+    }
+  }
+
+  /** Toggle native audio collection; disabled frames skip PCM accumulation. */
+  setAudioEnabled(enabled: boolean): void {
+    if (typeof this.wasm?.mgba_wasm_set_audio_enabled === 'function') {
+      this.wasm.mgba_wasm_set_audio_enabled(enabled ? 1 : 0);
+    }
+    if (!enabled) this.audioSamples = EMPTY_AUDIO;
   }
 
   /** Return the video dimensions declared for the current frame. */
@@ -659,8 +789,26 @@ export function createMgbaWasmImports(
     }
     return 0;
   };
+  const resizeHeap = (newSize: number): number => {
+    const memory = getMemory();
+    if (!memory) return 0;
+    try {
+      const currentBytes = memory.buffer.byteLength;
+      const requestedBytes = Math.max(currentBytes, Math.ceil(newSize / 65_536) * 65_536);
+      if (requestedBytes > currentBytes) {
+        memory.grow((requestedBytes - currentBytes) / 65_536);
+      }
+      return 1;
+    } catch {
+      return 0;
+    }
+  };
   return {
     env: {
+      emscripten_date_now: (): number => now(),
+      emscripten_resize_heap: resizeHeap,
+      _tzset_js: (): number => 0,
+      _mktime_js: (): number => Math.floor(now() / 1000),
       emscripten_notify_memory_growth: noop,
       __assert_fail: (): never => {
         throw new Error('mGBA WASM assertion failed');

@@ -1,15 +1,16 @@
 // Minimal WASM host ABI for mGBA.
-// Calls mGBA public core API directly: in-memory ROM loading, frame stepping, RGBA framebuffer, input,
-// audio, snapshots, battery saves, BIOS injection and cheats. No DOM, filesystem or threads.
+// Calls mGBA public core API directly: in-memory ROM loading, frame stepping, RGB565 framebuffer, input,
+// audio, snapshots, battery saves, BIOS injection and cheats. No DOM, filesystem, threads or STL.
 
+extern "C" {
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
 #include <string.h>
-#include <string>
-#include <vector>
+#include <stdlib.h>
+}
 
-#include <mgba/core/blip_buf.h>
+#include <mgba-util/audio-buffer.h>
 #include <mgba/core/cheats.h>
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
@@ -22,7 +23,6 @@
 
 extern "C" {
 
-// One-to-one with TS-side MgbaCoreError.code.
 enum MgbaWasmStatus {
   MGBA_WASM_OK = 0,
   MGBA_WASM_ERR_NOT_INITIALIZED = 1,
@@ -53,35 +53,51 @@ namespace {
 
 constexpr unsigned kMaxWidth = 256;
 constexpr unsigned kMaxHeight = 224;
-constexpr size_t kFrameBytes = kMaxWidth * kMaxHeight * 4;
 constexpr unsigned kSampleRate = 32768;
 constexpr unsigned kAudioChannels = 2;
-constexpr size_t kGbaAudioBufferSamples = 0x4000;
-constexpr size_t kGbAudioBufferSamples = 512;
 constexpr size_t kMaxRomBytes = 64u * 1024u * 1024u;
 constexpr uint32_t kCheatAbiVersion = 1;
-
-struct CheatEntry {
-  bool enabled;
-  std::vector<std::string> lines;
-};
 
 struct MgbaWasmState {
   bool initialized = false;
   bool loaded = false;
   struct mCore* core = nullptr;
-  std::vector<uint8_t> rom;
-  std::vector<uint8_t> bios;
-  std::vector<int16_t> audio;
-  std::vector<uint8_t> state;
-  std::vector<uint8_t> battery;
-  color_t video[kMaxWidth * kMaxHeight];
-  uint8_t frame[kFrameBytes];
+  uint8_t* rom = nullptr;
+  size_t romSize = 0;
+  size_t romCapacity = 0;
+  uint8_t* bios = nullptr;
+  size_t biosSize = 0;
+  size_t biosCapacity = 0;
+  int16_t* audio = nullptr;
+  size_t audioSize = 0;
+  size_t audioCapacity = 0;
+  uint8_t* state = nullptr;
+  size_t stateSize = 0;
+  size_t stateCapacity = 0;
+  uint8_t* battery = nullptr;
+  size_t batterySize = 0;
+  size_t batteryCapacity = 0;
+  struct {
+    uint32_t videoUpdated;
+    uint32_t frameWidth;
+    uint32_t frameHeight;
+    uint32_t framePointer;
+    uint32_t frameLength;
+    uint32_t audioPointer;
+    uint32_t audioLength;
+    uint32_t audioSampleRate;
+  } meta;
+  mColor video[kMaxWidth * kMaxHeight];
+  uint32_t audioSampleRate = kSampleRate;
   unsigned frameWidth = 0;
   unsigned frameHeight = 0;
+  bool videoEnabled = true;
+  bool audioEnabled = true;
+  uint32_t videoUpdated = 0;
+  uint32_t lastKeyMask = 0xffffffffu;
+  enum mPlatform lastKeyPlatform = mPLATFORM_NONE;
   enum mPlatform platform = mPLATFORM_NONE;
   enum MgbaWasmSystem system = MGBA_WASM_SYSTEM_UNKNOWN;
-  struct mAVStream stream;
 };
 
 MgbaWasmState gState;
@@ -97,8 +113,18 @@ void noopLogger(struct mLogger* logger, int category, enum mLogLevel level,
 
 struct mLogger gLogger;
 
-// Project input bit order: A,B,SELECT,START,UP,DOWN,LEFT,RIGHT,L,R (bits 0..9).
-// mGBA/Libretro button enum order: A,B,SELECT,START,RIGHT,LEFT,UP,DOWN,R,L.
+bool ensureBuffer(uint8_t** buffer, size_t* capacity, size_t required) {
+  if (required == 0) return true;
+  if (*capacity >= required && *buffer) return true;
+  size_t next = *capacity ? *capacity : 1024;
+  while (next < required) next *= 2;
+  uint8_t* resized = static_cast<uint8_t*>(realloc(*buffer, next));
+  if (!resized) return false;
+  *buffer = resized;
+  *capacity = next;
+  return true;
+}
+
 uint32_t translateButtons(uint32_t mask, enum mPlatform platform) {
   uint32_t keys = 0;
   if (mask & (1u << 0)) keys |= 1u << GBA_KEY_A;
@@ -116,52 +142,45 @@ uint32_t translateButtons(uint32_t mask, enum mPlatform platform) {
   return keys;
 }
 
-void appendBlipSamples(struct blip_t* left, struct blip_t* right) {
-  if (!left || !right) return;
-  int available = blip_samples_avail(left);
-  if (available <= 0) return;
-  size_t base = gState.audio.size();
-  gState.audio.resize(base + static_cast<size_t>(available) * kAudioChannels);
-  blip_read_samples(left, reinterpret_cast<short*>(&gState.audio[base]), available, 1);
-  blip_read_samples(right, reinterpret_cast<short*>(&gState.audio[base + 1]), available, 1);
-}
-
-void postAudioBuffer(struct mAVStream* stream, struct blip_t* left, struct blip_t* right) {
-  (void)stream;
-  appendBlipSamples(left, right);
+void drainCoreAudio(struct mAudioBuffer* buffer) {
+  if (!buffer || !gState.audioEnabled) return;
+  const size_t available = mAudioBufferAvailable(buffer);
+  if (available == 0) return;
+  const size_t samples = available * kAudioChannels;
+  if (!ensureBuffer(
+          reinterpret_cast<uint8_t**>(&gState.audio),
+          &gState.audioCapacity,
+          (gState.audioSize + samples) * sizeof(int16_t))) {
+    mAudioBufferClear(buffer);
+    return;
+  }
+  const size_t read = mAudioBufferRead(buffer, &gState.audio[gState.audioSize], available);
+  gState.audioSize += read * kAudioChannels;
 }
 
 void captureVideoFrame() {
   if (!gState.core) return;
   unsigned width = 0;
   unsigned height = 0;
-  gState.core->desiredVideoDimensions(gState.core, &width, &height);
+  gState.core->currentVideoSize(gState.core, &width, &height);
   if (width == 0 || height == 0) return;
   if (width > kMaxWidth) width = kMaxWidth;
   if (height > kMaxHeight) height = kMaxHeight;
-  for (unsigned y = 0; y < height; ++y) {
-    const color_t* source = &gState.video[y * kMaxWidth];
-    uint8_t* target = &gState.frame[y * width * 4];
-    for (unsigned x = 0; x < width; ++x) {
-      const uint32_t color = source[x];
-      target[x * 4 + 0] = static_cast<uint8_t>((color >> 0) & 0xff);
-      target[x * 4 + 1] = static_cast<uint8_t>((color >> 8) & 0xff);
-      target[x * 4 + 2] = static_cast<uint8_t>((color >> 16) & 0xff);
-      target[x * 4 + 3] = 0xff;
-    }
-  }
+  // 输出缓冲直接交给 mGBA 软渲染器写入，这里只更新尺寸供 JS 零拷贝上传。
   gState.frameWidth = width;
   gState.frameHeight = height;
 }
 
 void refreshBattery() {
-  gState.battery.clear();
+  gState.batterySize = 0;
   if (!gState.core || !gState.loaded) return;
   void* sram = nullptr;
   size_t size = gState.core->savedataClone(gState.core, &sram);
   if (size > 0 && sram) {
-    const uint8_t* bytes = static_cast<const uint8_t*>(sram);
-    gState.battery.assign(bytes, bytes + size);
+    if (ensureBuffer(&gState.battery, &gState.batteryCapacity, size)) {
+      memcpy(gState.battery, sram, size);
+      gState.batterySize = size;
+    }
   }
   if (sram) free(sram);
 }
@@ -173,21 +192,23 @@ void unloadGame() {
     gState.core = nullptr;
   }
   gState.loaded = false;
-  gState.rom.clear();
-  gState.audio.clear();
-  gState.state.clear();
-  gState.battery.clear();
+  gState.romSize = 0;
+  gState.audioSize = 0;
+  gState.stateSize = 0;
+  gState.batterySize = 0;
   gState.frameWidth = 0;
   gState.frameHeight = 0;
   gState.platform = mPLATFORM_NONE;
   gState.system = MGBA_WASM_SYSTEM_UNKNOWN;
-  memset(gState.frame, 0, sizeof(gState.frame));
+  gState.videoUpdated = 0;
+  gState.lastKeyMask = 0xffffffffu;
+  gState.lastKeyPlatform = mPLATFORM_NONE;
   memset(gState.video, 0, sizeof(gState.video));
 }
 
 bool applyBios() {
-  if (gState.bios.empty() || !gState.core) return true;
-  struct VFile* vf = VFileFromConstMemory(gState.bios.data(), gState.bios.size());
+  if (gState.biosSize == 0 || !gState.core) return true;
+  struct VFile* vf = VFileFromConstMemory(gState.bios, gState.biosSize);
   if (!vf) return false;
   if (!gState.core->loadBIOS(gState.core, vf, 0)) {
     vf->close(vf);
@@ -196,37 +217,38 @@ bool applyBios() {
   return true;
 }
 
-bool parseCheatEntries(const uint8_t* data, size_t length,
-                       std::vector<CheatEntry>* out) {
-  size_t offset = 0;
-  while (offset < length) {
-    if (length - offset < 3) return false;
-    const uint8_t enabled = data[offset];
-    if (enabled > 1) return false;
-    const uint16_t lineLength = static_cast<uint16_t>(data[offset + 1]) |
-        (static_cast<uint16_t>(data[offset + 2]) << 8);
-    offset += 3;
-    if (lineLength == 0 || lineLength > length - offset) return false;
-    CheatEntry entry;
-    entry.enabled = enabled != 0;
-    std::string current;
-    for (uint16_t i = 0; i < lineLength; ++i) {
-      const char c = static_cast<char>(data[offset + i]);
-      if (c == '\0') return false;
-      if (c == '\n' || c == '\r') {
-        if (!current.empty()) {
-          entry.lines.push_back(current);
-          current.clear();
-        }
-      } else {
-        current.push_back(c);
-      }
+bool addCheatEntry(struct mCheatDevice* device, bool enabled, const uint8_t* data, size_t length,
+                   struct mCheatSet** outSet) {
+  if (length == 0) return false;
+  struct mCheatSet* set = device->createSet(device, nullptr);
+  if (!set) return false;
+  set->enabled = enabled;
+  char line[1024];
+  size_t lineLength = 0;
+  for (size_t i = 0; i <= length; ++i) {
+    const char c = i < length ? static_cast<char>(data[i]) : '\n';
+    if (c == '\0') {
+      set->deinit(set);
+      return false;
     }
-    if (!current.empty()) entry.lines.push_back(current);
-    offset += lineLength;
-    if (entry.lines.empty()) return false;
-    out->push_back(entry);
+    if (c == '\n' || c == '\r') {
+      if (lineLength > 0) {
+        line[lineLength] = '\0';
+        if (!set->addLine(set, line, 0)) {
+          set->deinit(set);
+          return false;
+        }
+        lineLength = 0;
+      }
+      continue;
+    }
+    if (lineLength + 1 >= sizeof(line)) {
+      set->deinit(set);
+      return false;
+    }
+    line[lineLength++] = c;
   }
+  *outSet = set;
   return true;
 }
 
@@ -236,7 +258,10 @@ extern "C" {
 
 void mgba_wasm_init(void) {
   unloadGame();
-  gState.bios.clear();
+  gState.biosSize = 0;
+  gState.videoEnabled = true;
+  gState.audioEnabled = true;
+  gState.videoUpdated = 0;
   gLogger.log = noopLogger;
   mLogSetDefaultLogger(&gLogger);
   gState.initialized = true;
@@ -245,7 +270,9 @@ void mgba_wasm_init(void) {
 int mgba_wasm_load_bios(const uint8_t* data, size_t length) {
   if (!gState.initialized) return MGBA_WASM_ERR_NOT_INITIALIZED;
   if (!data || length == 0) return MGBA_WASM_ERR_INVALID_ARGUMENT;
-  gState.bios.assign(data, data + length);
+  if (!ensureBuffer(&gState.bios, &gState.biosCapacity, length)) return MGBA_WASM_ERR_BIOS_LOAD_FAILED;
+  memcpy(gState.bios, data, length);
+  gState.biosSize = length;
   if (gState.loaded) {
     if (!applyBios()) return MGBA_WASM_ERR_BIOS_LOAD_FAILED;
     gState.core->reset(gState.core);
@@ -258,17 +285,19 @@ int mgba_wasm_load_rom(const uint8_t* data, size_t length) {
   if (!data || length == 0 || length > kMaxRomBytes) return MGBA_WASM_ERR_INVALID_ROM;
 
   unloadGame();
-  gState.rom.assign(data, data + length);
-  struct VFile* romVf = VFileFromMemory(gState.rom.data(), gState.rom.size());
+  if (!ensureBuffer(&gState.rom, &gState.romCapacity, length)) return MGBA_WASM_ERR_ROM_LOAD_FAILED;
+  memcpy(gState.rom, data, length);
+  gState.romSize = length;
+  struct VFile* romVf = VFileFromMemory(gState.rom, gState.romSize);
   if (!romVf) {
-    gState.rom.clear();
+    gState.romSize = 0;
     return MGBA_WASM_ERR_ROM_LOAD_FAILED;
   }
 
   struct mCore* core = mCoreFindVF(romVf);
   if (!core) {
     romVf->close(romVf);
-    gState.rom.clear();
+    gState.romSize = 0;
     return MGBA_WASM_ERR_INVALID_ROM;
   }
   gState.core = core;
@@ -277,7 +306,7 @@ int mgba_wasm_load_rom(const uint8_t* data, size_t length) {
     mCoreConfigDeinit(&core->config);
     core->deinit(core);
     gState.core = nullptr;
-    gState.rom.clear();
+    gState.romSize = 0;
     return MGBA_WASM_ERR_ROM_LOAD_FAILED;
   }
 
@@ -285,7 +314,7 @@ int mgba_wasm_load_rom(const uint8_t* data, size_t length) {
 
   struct mCoreOptions opts;
   memset(&opts, 0, sizeof(opts));
-  opts.useBios = !gState.bios.empty();
+  opts.useBios = gState.biosSize > 0;
   opts.skipBios = true;
   opts.volume = 0x100;
   opts.sampleRate = kSampleRate;
@@ -294,27 +323,17 @@ int mgba_wasm_load_rom(const uint8_t* data, size_t length) {
   mCoreConfigLoadDefaults(&core->config, &opts);
   mCoreLoadConfig(core);
 
-  core->setVideoBuffer(core, gState.video, kMaxWidth);
-
-  if (gState.platform == mPLATFORM_GBA) {
-    core->setAudioBufferSize(core, kGbaAudioBufferSamples);
-    } else {
-    memset(&gState.stream, 0, sizeof(gState.stream));
-    gState.stream.postAudioBuffer = postAudioBuffer;
-    core->setAVStream(core, &gState.stream);
-    core->setAudioBufferSize(core, kGbAudioBufferSamples);
+  const size_t videoStride = gState.platform == mPLATFORM_GBA ? 240u : 160u;
+  core->setVideoBuffer(core, gState.video, videoStride);
+  if (core->audioSampleRate) {
+    gState.audioSampleRate = core->audioSampleRate(core);
   }
-  if (gState.platform == mPLATFORM_GBA) {
-    blip_set_rates(core->getAudioChannel(core, 0), core->frequency(core), kSampleRate);
-    blip_set_rates(core->getAudioChannel(core, 1), core->frequency(core), kSampleRate);
-    }
 
   if (!core->loadROM(core, romVf)) {
-    // loadROM may fail before mGBA takes ownership of VFile; deinit first, then release the container.
     mCoreConfigDeinit(&core->config);
     core->deinit(core);
     gState.core = nullptr;
-    gState.rom.clear();
+    gState.romSize = 0;
     return MGBA_WASM_ERR_ROM_LOAD_FAILED;
   }
 
@@ -328,14 +347,22 @@ int mgba_wasm_load_rom(const uint8_t* data, size_t length) {
   if (gState.platform == mPLATFORM_GBA) {
     gState.system = MGBA_WASM_SYSTEM_GBA;
   } else {
-    const bool isGbc = gState.rom.size() > 0x143 &&
+    const bool isGbc = gState.romSize > 0x143 &&
         (gState.rom[0x143] & 0x80u) != 0;
     gState.system = isGbc ? MGBA_WASM_SYSTEM_GBC : MGBA_WASM_SYSTEM_GB;
   }
   gState.loaded = true;
+  gState.videoUpdated = 0;
   gState.frameWidth = 0;
   gState.frameHeight = 0;
-  gState.audio.clear();
+  gState.audioSize = 0;
+  if (core->audioSampleRate) {
+    gState.audioSampleRate = core->audioSampleRate(core);
+  }
+  if (core->getAudioBuffer) {
+    struct mAudioBuffer* audio = core->getAudioBuffer(core);
+    if (audio) mAudioBufferClear(audio);
+  }
   refreshBattery();
   return MGBA_WASM_OK;
 }
@@ -344,50 +371,92 @@ int mgba_wasm_reset(void) {
   if (!gState.initialized) return MGBA_WASM_ERR_NOT_INITIALIZED;
   if (!gState.core || !gState.loaded) return MGBA_WASM_ERR_NOT_LOADED;
   gState.core->reset(gState.core);
-  gState.audio.clear();
+  gState.audioSize = 0;
+  if (gState.core->getAudioBuffer) {
+    struct mAudioBuffer* audio = gState.core->getAudioBuffer(gState.core);
+    if (audio) mAudioBufferClear(audio);
+  }
+  gState.lastKeyMask = 0xffffffffu;
+  gState.lastKeyPlatform = mPLATFORM_NONE;
   refreshBattery();
   return MGBA_WASM_OK;
 }
 
 void mgba_wasm_set_player_buttons(unsigned port, uint32_t mask) {
   if (port != 0 || !gState.core || !gState.loaded) return;
-  gState.core->setKeys(gState.core, translateButtons(mask & 0x3ffu, gState.platform));
+  const uint32_t normalized = mask & 0x3ffu;
+  if (normalized == gState.lastKeyMask && gState.platform == gState.lastKeyPlatform) return;
+  gState.lastKeyMask = normalized;
+  gState.lastKeyPlatform = gState.platform;
+  gState.core->setKeys(gState.core, translateButtons(normalized, gState.platform));
 }
 
 int mgba_wasm_run_frame(void) {
   if (!gState.initialized) return MGBA_WASM_ERR_NOT_INITIALIZED;
   if (!gState.core || !gState.loaded) return MGBA_WASM_ERR_NOT_LOADED;
-  gState.audio.clear();
+  gState.videoUpdated = 0;
+  gState.audioSize = 0;
   gState.core->runFrame(gState.core);
-  captureVideoFrame();
-  if (gState.platform == mPLATFORM_GBA) {
-    appendBlipSamples(gState.core->getAudioChannel(gState.core, 0),
-                      gState.core->getAudioChannel(gState.core, 1));
+  if (gState.videoEnabled) {
+    captureVideoFrame();
+    gState.videoUpdated = 1;
+  }
+  if (gState.core->getAudioBuffer) {
+    struct mAudioBuffer* audio = gState.core->getAudioBuffer(gState.core);
+    if (gState.audioEnabled) {
+      drainCoreAudio(audio);
+    } else if (audio) {
+      mAudioBufferClear(audio);
+    }
+  }
+  if (gState.core->audioSampleRate) {
+    gState.audioSampleRate = gState.core->audioSampleRate(gState.core);
   }
   return MGBA_WASM_OK;
 }
 
+void mgba_wasm_set_video_enabled(int enabled) {
+  gState.videoEnabled = enabled != 0;
+}
+
+void mgba_wasm_set_audio_enabled(int enabled) {
+  gState.audioEnabled = enabled != 0;
+  if (!gState.audioEnabled) {
+    gState.audioSize = 0;
+    if (gState.core && gState.core->getAudioBuffer) {
+      struct mAudioBuffer* audio = gState.core->getAudioBuffer(gState.core);
+      if (audio) mAudioBufferClear(audio);
+    }
+  }
+}
+
+uint32_t mgba_wasm_video_updated(void) { return gState.videoUpdated; }
+
 uint32_t mgba_wasm_framebuffer_ptr(void) {
-  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.frame));
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.video));
 }
 
 uint32_t mgba_wasm_framebuffer_len(void) {
-  return static_cast<uint32_t>(gState.frameWidth * gState.frameHeight * 4);
+  return static_cast<uint32_t>(gState.frameWidth * gState.frameHeight * sizeof(mColor));
 }
 
 uint32_t mgba_wasm_framebuffer_width(void) { return gState.frameWidth; }
 
 uint32_t mgba_wasm_framebuffer_height(void) { return gState.frameHeight; }
 
+uint32_t mgba_wasm_audio_buffer(void) {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.audio));
+}
+
 uint32_t mgba_wasm_audio_ptr(void) {
-  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.audio.data()));
+  return mgba_wasm_audio_buffer();
 }
 
 uint32_t mgba_wasm_audio_len(void) {
-  return static_cast<uint32_t>(gState.audio.size());
+  return static_cast<uint32_t>(gState.audioSize);
 }
 
-uint32_t mgba_wasm_audio_sample_rate(void) { return kSampleRate; }
+uint32_t mgba_wasm_audio_sample_rate(void) { return gState.audioSampleRate; }
 
 uint32_t mgba_wasm_audio_channels(void) { return kAudioChannels; }
 
@@ -399,7 +468,7 @@ int mgba_wasm_system_type(void) {
 int mgba_wasm_capture_state(void) {
   if (!gState.initialized) return MGBA_WASM_ERR_NOT_INITIALIZED;
   if (!gState.core || !gState.loaded) return MGBA_WASM_ERR_NOT_LOADED;
-  gState.state.clear();
+  gState.stateSize = 0;
   struct VFile* vf = VFileMemChunk(nullptr, 0);
   if (!vf) return MGBA_WASM_ERR_STATE_UNAVAILABLE;
   const int flags = SAVESTATE_SAVEDATA | SAVESTATE_RTC;
@@ -408,27 +477,24 @@ int mgba_wasm_capture_state(void) {
     return MGBA_WASM_ERR_STATE_UNAVAILABLE;
   }
   const ssize_t size = vf->size(vf);
-  if (size <= 0) {
+  if (size <= 0 || !ensureBuffer(&gState.state, &gState.stateCapacity, static_cast<size_t>(size))) {
     vf->close(vf);
     return MGBA_WASM_ERR_STATE_UNAVAILABLE;
   }
-  gState.state.resize(static_cast<size_t>(size));
   vf->seek(vf, 0, SEEK_SET);
-  const ssize_t read = vf->read(vf, gState.state.data(), gState.state.size());
+  const ssize_t read = vf->read(vf, gState.state, static_cast<size_t>(size));
   vf->close(vf);
-  if (read != size) {
-    gState.state.clear();
-    return MGBA_WASM_ERR_STATE_UNAVAILABLE;
-  }
+  if (read != size) return MGBA_WASM_ERR_STATE_UNAVAILABLE;
+  gState.stateSize = static_cast<size_t>(size);
   return MGBA_WASM_OK;
 }
 
 uint32_t mgba_wasm_state_ptr(void) {
-  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.state.data()));
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.state));
 }
 
 uint32_t mgba_wasm_state_len(void) {
-  return static_cast<uint32_t>(gState.state.size());
+  return static_cast<uint32_t>(gState.stateSize);
 }
 
 int mgba_wasm_restore_state(const uint8_t* data, size_t length) {
@@ -440,18 +506,26 @@ int mgba_wasm_restore_state(const uint8_t* data, size_t length) {
   const bool success = mCoreLoadStateNamed(gState.core, vf, SAVESTATE_RTC);
   vf->close(vf);
   if (!success) return MGBA_WASM_ERR_STATE_RESTORE_FAILED;
-  gState.audio.clear();
+  gState.audioSize = 0;
+  if (gState.core->getAudioBuffer) {
+    struct mAudioBuffer* audio = gState.core->getAudioBuffer(gState.core);
+    if (audio) mAudioBufferClear(audio);
+  }
+  gState.lastKeyMask = 0xffffffffu;
+  gState.lastKeyPlatform = mPLATFORM_NONE;
+  captureVideoFrame();
+  gState.videoUpdated = 1;
   refreshBattery();
   return MGBA_WASM_OK;
 }
 
 uint32_t mgba_wasm_battery_ptr(void) {
   refreshBattery();
-  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.battery.data()));
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.battery));
 }
 
 uint32_t mgba_wasm_battery_len(void) {
-  return static_cast<uint32_t>(gState.battery.size());
+  return static_cast<uint32_t>(gState.batterySize);
 }
 
 int mgba_wasm_load_battery(const uint8_t* data, size_t length) {
@@ -459,7 +533,7 @@ int mgba_wasm_load_battery(const uint8_t* data, size_t length) {
   if (!gState.core || !gState.loaded) return MGBA_WASM_ERR_NOT_LOADED;
   if (!data || length == 0) return MGBA_WASM_ERR_BATTERY_RESTORE_FAILED;
   refreshBattery();
-  if (gState.battery.empty() || length != gState.battery.size()) {
+  if (gState.batterySize == 0 || length != gState.batterySize) {
     return MGBA_WASM_ERR_BATTERY_RESTORE_FAILED;
   }
   if (!gState.core->savedataRestore(gState.core, data, length, true)) {
@@ -478,64 +552,107 @@ int mgba_wasm_cheats_apply(const uint8_t* data, size_t length) {
   if (!gState.core || !gState.loaded) return MGBA_WASM_ERR_NOT_LOADED;
   if (!data || length == 0) return MGBA_WASM_ERR_CHEAT_APPLY_FAILED;
 
-  std::vector<CheatEntry> entries;
-  if (!parseCheatEntries(data, length, &entries)) {
-    return MGBA_WASM_ERR_CHEAT_APPLY_FAILED;
-  }
-
   struct mCheatDevice* device = gState.core->cheatDevice(gState.core);
   if (!device) return MGBA_WASM_ERR_CHEAT_UNAVAILABLE;
 
-  std::vector<struct mCheatSet*> built;
+  size_t capacity = 16;
+  size_t count = 0;
+  struct mCheatSet** built = static_cast<struct mCheatSet**>(malloc(sizeof(*built) * capacity));
+  if (!built) return MGBA_WASM_ERR_CHEAT_APPLY_FAILED;
+
+  size_t offset = 0;
   bool ok = true;
-  for (const CheatEntry& entry : entries) {
-    struct mCheatSet* set = device->createSet(device, nullptr);
-    if (!set) {
+  while (offset < length) {
+    if (length - offset < 3) {
       ok = false;
       break;
     }
-    set->enabled = entry.enabled;
-    for (const std::string& line : entry.lines) {
-      if (!set->addLine(set, line.c_str(), 0)) {
+    const uint16_t lineLength = static_cast<uint16_t>(data[offset + 1]) |
+        (static_cast<uint16_t>(data[offset + 2]) << 8);
+    offset += 3;
+    if (lineLength == 0 || lineLength > length - offset) {
+      ok = false;
+      break;
+    }
+    if (count == capacity) {
+      capacity *= 2;
+      struct mCheatSet** resized = static_cast<struct mCheatSet**>(realloc(built, sizeof(*built) * capacity));
+      if (!resized) {
         ok = false;
         break;
       }
+      built = resized;
     }
-    built.push_back(set);
-    if (!ok) break;
+    struct mCheatSet* set = nullptr;
+    if (!addCheatEntry(device, data[offset - 3] != 0, data + offset, lineLength, &set)) {
+      ok = false;
+      break;
+    }
+    built[count++] = set;
+    offset += lineLength;
   }
 
-  if (!ok) {
-    for (struct mCheatSet* set : built) {
-      if (set) {
-        set->deinit(set);
-      }
+  if (!ok || count == 0) {
+    for (size_t i = 0; i < count; ++i) {
+      if (built[i]) built[i]->deinit(built[i]);
     }
+    free(built);
     return MGBA_WASM_ERR_CHEAT_APPLY_FAILED;
   }
 
   mCheatDeviceClear(device);
-  for (struct mCheatSet* set : built) {
+  for (size_t i = 0; i < count; ++i) {
+    struct mCheatSet* set = built[i];
     mCheatAddSet(device, set);
-    if (set->refresh) {
-      set->refresh(set, device);
-    }
+    if (set->refresh) set->refresh(set, device);
   }
+  free(built);
   return MGBA_WASM_OK;
 }
 
 void mgba_wasm_cheats_clear(void) {
   if (!gState.initialized || !gState.core || !gState.loaded) return;
   struct mCheatDevice* device = gState.core->cheatDevice(gState.core);
-  if (device) {
-    mCheatDeviceClear(device);
-  }
+  if (device) mCheatDeviceClear(device);
+}
+
+uint32_t mgba_wasm_meta_ptr(void) {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&gState.meta));
+}
+
+int mgba_wasm_step(uint32_t inputMask) {
+  if (!gState.initialized) return MGBA_WASM_ERR_NOT_INITIALIZED;
+  if (!gState.core || !gState.loaded) return MGBA_WASM_ERR_NOT_LOADED;
+  mgba_wasm_set_player_buttons(0, inputMask & 0x3ffu);
+  const int status = mgba_wasm_run_frame();
+  if (status != MGBA_WASM_OK) return status;
+  gState.meta.videoUpdated = gState.videoUpdated;
+  gState.meta.frameWidth = gState.videoUpdated ? gState.frameWidth : 0;
+  gState.meta.frameHeight = gState.videoUpdated ? gState.frameHeight : 0;
+  gState.meta.framePointer = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.video));
+  gState.meta.frameLength = gState.videoUpdated
+      ? gState.frameWidth * gState.frameHeight * sizeof(mColor)
+      : 0;
+  gState.meta.audioPointer = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gState.audio));
+  gState.meta.audioLength = gState.audioSize;
+  gState.meta.audioSampleRate = gState.audioSampleRate;
+  return MGBA_WASM_OK;
 }
 
 void mgba_wasm_dispose(void) {
   unloadGame();
-  gState.bios.clear();
+  gState.biosSize = 0;
+  free(gState.rom); gState.rom = nullptr; gState.romCapacity = 0;
+  free(gState.bios); gState.bios = nullptr; gState.biosCapacity = 0;
+  free(gState.audio); gState.audio = nullptr; gState.audioCapacity = 0;
+  free(gState.state); gState.state = nullptr; gState.stateCapacity = 0;
+  free(gState.battery); gState.battery = nullptr; gState.batteryCapacity = 0;
   gState.initialized = false;
+}
+
+void _initialize(void) {
+  extern void __wasm_call_ctors(void);
+  __wasm_call_ctors();
 }
 
 }  // extern "C"

@@ -57,7 +57,7 @@ console.log(
   frame.audioFrameCount,
 );
 
-const rgba = core.getFrameBuffer();       // RGBA8888，下一帧后失效
+const frame = core.getFrameBuffer();      // RGB565，下一帧后失效
 const pcm = core.getAudioSamples();       // S16 交错立体声
 ```
 
@@ -163,7 +163,7 @@ SharedArrayBuffer、固定 64MB 初始内存），可放在小游戏分包中并
 - `loadRom` 仅接受内存中的 `.gba`、`.gb`、`.gbc` 文件；系统类型由 ROM 头自动
   识别。
 - `runFrame` 同步推进一个模拟帧，接受一个输入掩码。
-- `getFrameBuffer` 返回 `getVideoSize()` 尺寸的 RGBA8888 字节。
+- `getFrameBuffer` 返回 `getVideoSize()` 尺寸的 RGB565 字节（每像素 2 字节）。
 - `getAudioSamples` 返回 `getAudioFormat().sampleRate`（32768Hz）的有符号 16 位
   交错立体声 PCM。
 - 帧缓冲和音频视图在下次 `runFrame` 后失效。

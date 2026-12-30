@@ -13,7 +13,10 @@
       "default": "./dist/index.js"
     },
     "./wasm/mgba.wasm": "./wasm/mgba.wasm",
-    "./package.json": "./package.json"
+    "./wasm/mgba-simd.wasm": "./wasm/mgba-simd.wasm",
+    "./package.json": "./package.json",
+    "./wasm/mgba-gb.wasm": "./wasm/mgba-gb.wasm",
+    "./wasm/mgba-gb-simd.wasm": "./wasm/mgba-gb-simd.wasm"
   },
   "files": [
     "dist",

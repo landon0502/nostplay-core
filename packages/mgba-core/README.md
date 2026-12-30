@@ -59,7 +59,7 @@ console.log(
   frame.audioFrameCount,
 );
 
-const rgba = core.getFrameBuffer();       // RGBA8888, invalidated next frame
+const frame = core.getFrameBuffer();      // RGB565, invalidated next frame
 const pcm = core.getAudioSamples();       // S16 interleaved stereo
 ```
 
@@ -175,7 +175,7 @@ can be placed in a mini-game subpackage and instantiated via
   detected from the ROM header.
 - `runFrame` synchronously advances one emulated frame and accepts one input
   mask.
-- `getFrameBuffer` returns RGBA8888 bytes at `getVideoSize()` dimensions.
+- `getFrameBuffer` returns RGB565 bytes at `getVideoSize()` dimensions (2 bytes per pixel).
 - `getAudioSamples` returns signed 16-bit interleaved stereo PCM at
   `getAudioFormat().sampleRate` (32768 Hz).
 - Frame and audio views are invalidated by the next `runFrame`.

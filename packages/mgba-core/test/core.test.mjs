@@ -14,6 +14,7 @@ import {
 } from '../dist/index.js';
 
 const wasmBytes = await readFile(new URL('../wasm/mgba.wasm', import.meta.url));
+const gbWasmBytes = await readFile(new URL('../wasm/mgba-gb.wasm', import.meta.url));
 
 function makeGbaRom() {
   const rom = new Uint8Array(0xc0);
@@ -56,6 +57,8 @@ test('exports metadata and mGBA ABI', async () => {
     'mgba_wasm_load_rom',
     'mgba_wasm_load_bios',
     'mgba_wasm_run_frame',
+    'mgba_wasm_step',
+    'mgba_wasm_meta_ptr',
     'mgba_wasm_set_player_buttons',
     'mgba_wasm_cheat_abi_version',
   ]) {
@@ -81,9 +84,9 @@ test('runs a GBA ROM, round-trips state and reports video/audio formats', async 
     assert.equal(frame.height, 160);
     assert.equal(frame.audioSampleRate, 32_768);
     assert.equal(frame.audioChannels, 2);
-    assert.equal(core.getFrameBuffer().byteLength, 240 * 160 * 4);
-    assert.equal(core.getFrameUploadBuffer().byteLength, 240 * 160 * 4);
-    assert.equal(core.getFrameFormat(), 'rgba8888');
+    assert.equal(core.getFrameBuffer().byteLength, 240 * 160 * 2);
+    assert.equal(core.getFrameUploadBuffer().byteLength, 240 * 160 * 2);
+    assert.equal(core.getFrameFormat(), 'rgb565');
     assert.ok(core.getMemoryBytes() >= 64 * 1024 * 1024);
     assert.ok(core.getAudioSamples().length > 0);
     assert.equal(frame.audioFrameCount, core.getAudioSamples().length / 2);
@@ -106,7 +109,7 @@ test('runs a GBA ROM, round-trips state and reports video/audio formats', async 
 
 test('runs GB/GBC ROMs, exposes battery saves and rejects mismatched sizes', async () => {
   const core = new MgbaCore({
-    instantiate: (imports) => instantiateMgbaWasm(wasmBytes, imports),
+    instantiate: (imports) => instantiateMgbaWasm(gbWasmBytes, imports),
   });
   try {
     await core.initialize();
@@ -189,6 +192,64 @@ test('applies and clears cheats atomically', async () => {
     core.runFrame(0);
     core.clearCheats();
     core.clearCheats();
+  } finally {
+    core.dispose();
+  }
+});
+
+test('runs the SIMD128 mGBA variant', async () => {
+  const simdBytes = await readFile(new URL('../wasm/mgba-simd.wasm', import.meta.url));
+  const core = new MgbaCore({
+    instantiate: (imports) => instantiateMgbaWasm(simdBytes, imports),
+  });
+  try {
+    await core.initialize();
+    core.loadRom(makeGbaRom());
+    const frame = core.runFrame(0);
+    assert.equal(frame.width, 240);
+    assert.equal(frame.height, 160);
+    assert.ok(core.getAudioSamples().length > 0);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('runs the split GB SIMD128 variant', async () => {
+  const gbSimdBytes = await readFile(new URL('../wasm/mgba-gb-simd.wasm', import.meta.url));
+  const core = new MgbaCore({
+    instantiate: (imports) => instantiateMgbaWasm(gbSimdBytes, imports),
+  });
+  try {
+    await core.initialize();
+    core.loadRom(makeGbRom(false));
+    assert.equal(core.getSystem(), 'gb');
+    const frame = core.runFrame(0);
+    assert.equal(frame.width, 160);
+    assert.equal(frame.height, 144);
+    assert.equal(frame.audioSampleRate, 131_072);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('handles a first video-skipped frame without an invalid framebuffer error', async () => {
+  const core = new MgbaCore({
+    instantiate: (imports) => instantiateMgbaWasm(wasmBytes, imports),
+  });
+  try {
+    await core.initialize();
+    core.loadRom(makeGbaRom());
+    core.setVideoEnabled(false);
+    const skipped = core.runFrame(0);
+    assert.equal(skipped.videoUpdated, false);
+    assert.equal(skipped.width, 240);
+    assert.equal(skipped.height, 160);
+    assert.equal(core.getFrameBuffer().byteLength, 240 * 160 * 2);
+    core.setVideoEnabled(true);
+    const captured = core.runFrame(0);
+    assert.equal(captured.videoUpdated, true);
+    assert.equal(captured.width, 240);
+    assert.equal(captured.height, 160);
   } finally {
     core.dispose();
   }

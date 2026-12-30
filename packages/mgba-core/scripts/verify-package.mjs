@@ -18,7 +18,13 @@ const requiredFiles = [
   'native/mgba_wasm.cpp',
   'tsconfig.json',
   'wasm/mgba.sha256',
+  'wasm/mgba-simd.sha256',
+  'wasm/mgba-gb.sha256',
+  'wasm/mgba-gb-simd.sha256',
   'wasm/mgba.wasm',
+  'wasm/mgba-simd.wasm',
+  'wasm/mgba-gb.wasm',
+  'wasm/mgba-gb-simd.wasm',
 ];
 
 if (pkg.name !== '@nostplay/mgba-core') {
@@ -48,14 +54,28 @@ if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`invalid upstream commit: ${
 const source = await readFile(new URL('SOURCE.md', root), 'utf8');
 if (!source.includes(commit)) throw new Error('SOURCE.md does not identify the exact upstream commit');
 
-const wasm = await readFile(new URL('wasm/mgba.wasm', root));
-const sha256 = createHash('sha256').update(wasm).digest('hex');
-if (!source.includes(sha256)) throw new Error('SOURCE.md does not contain the packaged WASM SHA-256');
-const checksum = await readFile(new URL('wasm/mgba.sha256', root), 'utf8');
-if (!checksum.startsWith(`${sha256}  mgba.wasm`)) {
-  throw new Error('wasm/mgba.sha256 does not match the packaged WASM');
+const wasmVariants = [
+  ['mgba.wasm', 'mgba.sha256'],
+  ['mgba-simd.wasm', 'mgba-simd.sha256'],
+  ['mgba-gb.wasm', 'mgba-gb.sha256'],
+  ['mgba-gb-simd.wasm', 'mgba-gb-simd.sha256'],
+];
+const verified = [];
+for (const [wasmName, shaName] of wasmVariants) {
+  const bytes = await readFile(new URL(`wasm/${wasmName}`, root));
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (!source.includes(sha256)) {
+    throw new Error(`SOURCE.md does not contain the packaged WASM SHA-256 for ${wasmName}`);
+  }
+  const checksum = await readFile(new URL(`wasm/${shaName}`, root), 'utf8');
+  if (!checksum.startsWith(`${sha256}  ${wasmName}`)) {
+    throw new Error(`wasm/${shaName} does not match the packaged WASM`);
+  }
+  verified.push({ wasmName, sha256, bytes: bytes.byteLength });
 }
 
 console.log(`verified ${pkg.name}@${pkg.version}`);
-console.log(`mgba.wasm sha256=${sha256}`);
-console.log(`mgba.wasm bytes=${wasm.byteLength}`);
+for (const item of verified) {
+  console.log(`${item.wasmName} sha256=${item.sha256}`);
+  console.log(`${item.wasmName} bytes=${item.bytes}`);
+}
