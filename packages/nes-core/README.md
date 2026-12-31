@@ -54,7 +54,23 @@ console.log(frame.width, frame.height, frame.audioFrameCount);
 
 // Player 2 is an independent joypad mask.
 core.runFrame(FCEUX_INPUT.START, FCEUX_INPUT.A | FCEUX_INPUT.RIGHT);
+
+// Players 3 and 4 are read when Four Score / Famicom 4-player input is active.
+core.runFrame(0, 0, FCEUX_INPUT.START, FCEUX_INPUT.A | FCEUX_INPUT.LEFT);
 ```
+
+### Four-player input
+
+NES supports 4 players through the Four Score / Famicom 4-player adapter.
+FCEUX detects compatible ROMs from its built-in CRC32 database automatically;
+`isFourPlayerEnabled()` reports the result after `loadRom`. For ROMs outside the
+database, call `setFourPlayerEnabled(true)` to force NES Four Score emulation.
+
+- `runFrame` accepts up to 4 independent joypad masks (P1-P4); ports 2/3 are
+  ignored while 4-player input is disabled.
+- `supportsFourPlayers()` is `false` for legacy binaries without the 4-player
+  ABI; `setFourPlayerEnabled` then becomes a no-op and `runFrame` behaves as a
+  2-player core.
 
 ### Cheats (Game Genie / RAM codes)
 
@@ -115,7 +131,8 @@ const core = new FceuxCore({
 ## API contract
 
 - `loadRom` accepts an in-memory `.nes` file only.
-- `runFrame` synchronously advances one frame and accepts independent P1/P2 masks.
+- `runFrame` synchronously advances one frame and accepts up to 4 independent
+  P1-P4 masks; P3/P4 are ignored unless 4-player input is active.
 - `getFrameBuffer` returns RGBA8888 bytes.
 - `getAudioSamples` returns signed 16-bit interleaved stereo PCM.
 - Frame and audio views are invalidated by the next `runFrame`.

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add the 4-player input ABI to the WASM adapter:
+  `fceux_wasm_max_players`, `fceux_wasm_four_player_enabled`, and
+  `fceux_wasm_set_four_player`; `fceux_wasm_set_player_buttons` now accepts ports
+  0-3, and ports 2/3 are enabled automatically for Four Score / Famicom 4-player
+  ROMs detected by FCEUX's CRC32 database or when forced by the host.
+- Add `FceuxCore.supportsFourPlayers`, `isFourPlayerEnabled`, and
+  `setFourPlayerEnabled`; `runFrame` now accepts up to four joypad masks, with
+  safe 2-player fallback for legacy binaries.
 - Add the NES cheat ABI to the WASM adapter: `fceux_wasm_cheat_abi_version`,
   `fceux_wasm_cheats_apply`, `fceux_wasm_cheats_clear`, `fceux_wasm_read_ram`,
   and `fceux_wasm_write_ram`, supporting Game Genie/read replacement, conditional

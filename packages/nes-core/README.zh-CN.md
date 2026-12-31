@@ -53,7 +53,20 @@ console.log(frame.width, frame.height, frame.audioFrameCount);
 
 // 玩家 2 使用独立的按键掩码。
 core.runFrame(FCEUX_INPUT.START, FCEUX_INPUT.A | FCEUX_INPUT.RIGHT);
+
+// Four Score / 四打适配器启用时读取玩家 3、4。
+core.runFrame(0, 0, FCEUX_INPUT.START, FCEUX_INPUT.A | FCEUX_INPUT.LEFT);
 ```
+
+### 四人输入
+
+NES 通过 Four Score / Famicom 四打适配器支持 4 人输入。FCEUX 会按内置
+CRC32 数据库自动识别兼容 ROM，`loadRom` 后可用 `isFourPlayerEnabled()` 查询；
+不在数据库内的 ROM 可调用 `setFourPlayerEnabled(true)` 强制开启 NES Four Score。
+
+- `runFrame` 最多接受 4 个独立手柄掩码（P1-P4）；未启用四打时端口 2/3 输入会被忽略。
+- 旧版二进制没有四打 ABI 时 `supportsFourPlayers()` 返回 `false`，
+  `setFourPlayerEnabled` 变为空操作，`runFrame` 按双人核心行为运行。
 
 ### 金手指（Game Genie / RAM 代码）
 
@@ -111,7 +124,7 @@ const core = new FceuxCore({
 ## API 契约
 
 - `loadRom` 仅接受内存中的 `.nes` 文件。
-- `runFrame` 同步推进一帧，接受独立的 P1/P2 输入掩码。
+- `runFrame` 同步推进一帧，接受最多 4 个独立的 P1-P4 输入掩码；未启用四打时忽略 P3/P4。
 - `getFrameBuffer` 返回 RGBA8888 字节。
 - `getAudioSamples` 返回有符号 16 位交错立体声 PCM。
 - 帧缓冲和音频视图在下次 `runFrame` 后失效。

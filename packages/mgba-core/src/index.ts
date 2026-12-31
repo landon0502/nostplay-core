@@ -292,6 +292,8 @@ export class MgbaCore {
     if (
       !this.metaView
       || this.metaBuffer !== buffer
+      || this.metaBuffer.byteLength === 0
+      || this.metaView.length !== 8
       || this.metaView.byteOffset !== pointer
     ) {
       this.metaBuffer = buffer;
@@ -308,11 +310,17 @@ export class MgbaCore {
     const wasm = this.requireWasm();
     if (!this.loaded) throw new MgbaCoreError('NOT_LOADED', 'mGBA ROM is not loaded');
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const meta = this.getMetaView(wasm);
-    if (meta) {
+    const hasCombinedStep = typeof wasm.mgba_wasm_step === 'function'
+      && typeof wasm.mgba_wasm_meta_ptr === 'function';
+    if (hasCombinedStep) {
       const stepStatus = wasm.mgba_wasm_step!(inputMask & 0x3ff);
       if (stepStatus !== STATUS.OK) {
         throw new MgbaCoreError('FRAME_FAILED', `mGBA frame failed: ${stepStatus}`);
+      }
+      // 步进可能触发线性内存增长使旧视图失效，必须在步进后重新绑定元数据视图。
+      const meta = this.getMetaView(wasm);
+      if (!meta) {
+        throw new MgbaCoreError('FRAME_FAILED', 'mGBA metadata ABI is unavailable');
       }
       const videoUpdated = meta[0] !== 0;
       const memory = wasm.memory.buffer;

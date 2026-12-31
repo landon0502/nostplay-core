@@ -50,6 +50,8 @@ export const FCEUX_STATE_VERSION = 'fceux-libretro-state-v1';
 export const FCEUX_CHEAT_ABI_VERSION = 1;
 /** Maximum native entries accepted by one `applyCheats` call. */
 export const FCEUX_CHEAT_ENTRY_LIMIT = 256;
+/** Maximum players exposed by the 4-player input ABI (P1-P4 joypad masks). */
+export const FCEUX_MAX_PLAYERS = 4;
 
 const AUDIO_CHANNELS = 2;
 const BYTES_PER_PIXEL = 4;
@@ -152,6 +154,10 @@ interface FceuxWasmExports {
   fceux_wasm_battery_len(): number;
   fceux_wasm_load_battery(pointer: number, length: number): number;
   fceux_wasm_dispose(): void;
+  /** 4-player input ABI is an optional extension: legacy binaries only accept ports 0/1. */
+  fceux_wasm_max_players?(): number;
+  fceux_wasm_four_player_enabled?(): number;
+  fceux_wasm_set_four_player?(enabled: number): void;
   /** Cheat ABI is an optional extension: legacy 1.0.0 binaries do not export these functions. */
   fceux_wasm_cheat_abi_version?(): number;
   fceux_wasm_cheats_apply?(pointer: number, count: number): number;
@@ -226,13 +232,21 @@ export class FceuxCore {
 
   /**
    * Run one logical frame.
-   * Both input masks use `FCEUX_INPUT` bit order; frame and audio views are overwritten next frame.
+   * Player masks use `FCEUX_INPUT` bit order; ports 2/3 are only read when the ROM/force enables 4 players.
+   * Legacy binaries ignore ports 2/3. Frame and audio views are overwritten next frame.
    */
-  runFrame(inputMask: number, player2Mask = 0): FceuxFrameResult {
+  runFrame(
+    inputMask: number,
+    player2Mask = 0,
+    player3Mask = 0,
+    player4Mask = 0,
+  ): FceuxFrameResult {
     const wasm = this.requireWasm();
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     wasm.fceux_wasm_set_player_buttons(0, inputMask & 0xff);
     wasm.fceux_wasm_set_player_buttons(1, player2Mask & 0xff);
+    wasm.fceux_wasm_set_player_buttons(2, player3Mask & 0xff);
+    wasm.fceux_wasm_set_player_buttons(3, player4Mask & 0xff);
     const result = wasm.fceux_wasm_run_frame();
     if (result !== 0) throw new FceuxCoreError('FRAME_FAILED', `FCEUX frame failed: ${result}`);
 
@@ -343,6 +357,27 @@ export class FceuxCore {
     } finally {
       wasm.free(pointer);
     }
+  }
+
+  /** Whether the current WASM exports the 4-player input ABI; legacy binaries return `false`. */
+  supportsFourPlayers(): boolean {
+    const wasm = this.wasm;
+    if (!wasm || typeof wasm.fceux_wasm_max_players !== 'function') return false;
+    return wasm.fceux_wasm_max_players() >= FCEUX_MAX_PLAYERS;
+  }
+
+  /** Whether the loaded ROM currently reads ports 2/3 (auto-detected adapter or forced). */
+  isFourPlayerEnabled(): boolean {
+    const wasm = this.wasm;
+    if (!wasm || typeof wasm.fceux_wasm_four_player_enabled !== 'function') return false;
+    return wasm.fceux_wasm_four_player_enabled() === 1;
+  }
+
+  /** Force NES Four Score on/off for the loaded ROM; legacy binaries ignore the call. */
+  setFourPlayerEnabled(enabled: boolean): void {
+    const wasm = this.wasm;
+    if (!wasm || typeof wasm.fceux_wasm_set_four_player !== 'function') return;
+    wasm.fceux_wasm_set_four_player(enabled ? 1 : 0);
   }
 
   /** Whether the current WASM exports full cheat ABI v1; legacy binaries return `false`. */

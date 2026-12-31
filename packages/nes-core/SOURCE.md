@@ -17,9 +17,16 @@ This document identifies the source code for the object code distributed in
 The local WebAssembly adapter is `native/fceux_wasm.cpp`. The build copies it
 to `src/drivers/libretro/fceux_wasm.cpp` in the fixed upstream tree. It provides:
 
-- an in-memory ROM entry point instead of filesystem-backed ROM loading;
+- an in-memory ROM entry point instead of filesystem-backed ROM loading; the
+  upstream `src/file.cpp` is patched by `native/fceux_wasm_memory_rom.patch` so
+  `FCEU_fopen("memory.nes")` reads the buffer registered by the adapter
+  (`fceux_wasm_rom_data`, `fceux_wasm_rom_size`); `scripts/build-wasm.sh` applies
+  the patch for each build and reverts it afterwards;
 - a synchronous frame ABI with RGBA8888 framebuffer output;
-- independent player 1 and player 2 joypad masks;
+- independent player 1-player 4 joypad masks; ports 2/3 are enabled when FCEUX
+  detects Four Score / Famicom 4-player ROMs by CRC32 or the host forces Four
+  Score (`fceux_wasm_max_players`, `fceux_wasm_four_player_enabled`,
+  `fceux_wasm_set_four_player`);
 - PCM, save-state, and battery-RAM accessors;
 - a cheat ABI (`fceux_wasm_cheat_abi_version`, `fceux_wasm_cheats_apply`,
   `fceux_wasm_cheats_clear`, `fceux_wasm_read_ram`, `fceux_wasm_write_ram`) that
@@ -28,13 +35,14 @@ to `src/drivers/libretro/fceux_wasm.cpp` in the fixed upstream tree. It provides
 - a no-op Libretro frontend environment limited to the packaged runtime.
 
 The build uses Emscripten with the flags documented in
-`scripts/build-wasm.sh`. No ROMs or game data are part of the source or binary
-distribution.
+`scripts/build-wasm.sh` and compiles FCEUX's bundled `utils/unzip.cpp` and
+`utils/ioapi.cpp` against the Emscripten zlib port (`-sUSE_ZLIB=1`). No ROMs or
+game data are part of the source or binary distribution.
 
 ## Packaged binary
 
 - Artifact: `wasm/fceux.wasm`
-- SHA-256: `2dc0557d0bd1cd5bff52b1b732b09280aaa6b1530782a9c523f1df01fbad8435`
+- SHA-256: `325ec155194f4a53a64354b3e2fd571a1a20a19c2baa779bc2ec26617074af24`
 
 ## Complete source archive for a release
 

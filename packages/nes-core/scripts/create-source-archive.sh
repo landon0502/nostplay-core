@@ -34,6 +34,7 @@ mkdir -p "$STAGE/upstream" "$STAGE/local" "$OUT_DIR"
 git -C "$SRC" archive --format=tar "$COMMIT" | tar -xf - -C "$STAGE/upstream"
 mkdir -p "$STAGE/upstream/src/drivers/libretro"
 cp "$PACKAGE/native/fceux_wasm.cpp" "$STAGE/upstream/src/drivers/libretro/fceux_wasm.cpp"
+(cd "$STAGE/upstream" && git apply "$PACKAGE/native/fceux_wasm_memory_rom.patch")
 cp "$PACKAGE/package.json" "$PACKAGE/README.md" "$PACKAGE/NOTICE.md" "$PACKAGE/SOURCE.md" \
   "$PACKAGE/THIRD_PARTY_NOTICES.md" "$PACKAGE/LICENSE" "$PACKAGE/UPSTREAM_COMMIT.txt" \
   "$STAGE/local/"

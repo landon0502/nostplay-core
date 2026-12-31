@@ -320,3 +320,35 @@ test('loads a full-size 32 MiB GBA ROM without exhausting fixed WASM memory', as
     core.dispose();
   }
 });
+
+test('rebinds metadata view when frame stepping grows linear memory', async () => {
+  const core = new MgbaCore({
+    instantiate: async (imports) => {
+      const instance = await instantiateMgbaWasm(wasmBytes, imports);
+      const step = instance.exports.mgba_wasm_step;
+      const memory = instance.exports.memory;
+      const exports = {
+        ...instance.exports,
+        // Simulate a frame step growing linear memory (detaches cached typed-array views).
+        mgba_wasm_step: (mask) => {
+          const status = step(mask);
+          memory.grow(1);
+          return status;
+        },
+      };
+      return { exports };
+    },
+  });
+  try {
+    await core.initialize();
+    core.loadRom(makeGbaRom());
+    const frame = core.runFrame(MGBA_INPUT.A);
+    assert.equal(frame.videoUpdated, true);
+    assert.equal(frame.width, 240);
+    assert.equal(frame.height, 160);
+    assert.equal(frame.frameNumber, 1);
+    assert.equal(core.getFrameBuffer().byteLength, 240 * 160 * 2);
+  } finally {
+    core.dispose();
+  }
+});

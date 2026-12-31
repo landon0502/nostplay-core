@@ -1,0 +1,39 @@
+diff --git a/src/file.cpp b/src/file.cpp
+index 58ab5d4..1768592 100644
+--- a/src/file.cpp
++++ b/src/file.cpp
+@@ -256,6 +256,10 @@ zpfail:
+ 	return 0;
+ }
+ 
++#ifdef FCEUX_WASM_MEMORY_ROM
++extern "C" const uint8_t* fceux_wasm_rom_data();
++extern "C" size_t fceux_wasm_rom_size();
++#endif
+ FCEUFILE * FCEU_fopen(const char *path, const char *ipsfn, const char *mode, char *ext, int index, const char** extensions, int* userCancel)
+ {
+ 	FILE *ipsfile=0;
+@@ -269,6 +273,23 @@ FCEUFILE * FCEU_fopen(const char *path, const char *ipsfn, const char *mode, cha
+ 		return 0;
+ 	}
+ 
++#ifdef FCEUX_WASM_MEMORY_ROM
++	// WASM 内存 ROM：没有文件系统，直接从宿主注册的缓冲区构造内存流。
++	if(read && path && !strcmp(path, "memory.nes"))
++	{
++		const uint8_t* rom = fceux_wasm_rom_data();
++		const size_t romSize = fceux_wasm_rom_size();
++		if(!rom || romSize == 0) return 0;
++		FCEUFILE* memFile = new FCEUFILE();
++		memFile->filename = "memory.nes";
++		memFile->logicalPath = "memory.nes";
++		memFile->fullFilename = "memory.nes";
++		memFile->archiveIndex = -1;
++		memFile->SetStream(new EMUFILE_MEMORY((void*)rom, romSize));
++		return memFile;
++	}
++#endif
++
+ 	std::string archive,fname,fileToOpen;
+ 	FCEU_SplitArchiveFilename(path,archive,fname,fileToOpen);
+ 

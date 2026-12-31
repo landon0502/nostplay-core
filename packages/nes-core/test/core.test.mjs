@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   FCEUX_CHEAT_ABI_VERSION,
   FCEUX_CHEAT_ENTRY_LIMIT,
+  FCEUX_INPUT,
+  FCEUX_MAX_PLAYERS,
   FCEUX_SUPPORTED_MAPPERS,
   FceuxCore,
   FceuxCoreError,
@@ -26,7 +28,7 @@ function makeCheatProbeRom() {
   prg.set([
     0xad, 0x10, 0x00, // LDA $0010
     0x8d, 0x11, 0x00, // STA $0011
-    0x4c, 0x00, 0x80, // JMP $8000
+    0x4c, 0x36, 0x80, // JMP self
   ]);
   for (const offset of [0x3ffa, 0x3ffc, 0x3ffe]) {
     prg[offset] = 0x00;
@@ -34,6 +36,39 @@ function makeCheatProbeRom() {
   }
   const rom = makeMinimalNesRom();
   rom.set(prg, 16);
+  return rom;
+}
+
+/**
+ * Strobe $4016 and read both ports for 16 bits, storing P1-P4 button bytes at $20-$23.
+ * `fourScoreCrc` patches the last 4 CHR bytes so the ROM CRC32 matches a Four Score DB entry.
+ */
+function makeFourPlayerProbeRom(fourScoreCrc = false) {
+  const prg = new Uint8Array(16_384).fill(0xea);
+  prg.set([
+    0xa9, 0x01, 0x8d, 0x16, 0x40, // LDA #$01; STA $4016
+    0xa9, 0x00, 0x8d, 0x16, 0x40, // LDA #$00; STA $4016
+    0xa9, 0x00, 0x85, 0x20, 0x85, 0x21, 0x85, 0x22, 0x85, 0x23, // clear $20-$23
+    0xa2, 0x08, // LDX #$08
+    0xad, 0x16, 0x40, 0x4a, 0x66, 0x20, // P1 byte: LDA $4016; LSR A; ROR $20
+    0xad, 0x17, 0x40, 0x4a, 0x66, 0x21, // P2 byte: LDA $4017; LSR A; ROR $21
+    0xca, 0xd0, 0xf1, // DEX; BNE loop
+    0xa2, 0x08, // LDX #$08
+    0xad, 0x16, 0x40, 0x4a, 0x66, 0x22, // P3 byte
+    0xad, 0x17, 0x40, 0x4a, 0x66, 0x23, // P4 byte
+    0xca, 0xd0, 0xf1, // DEX; BNE loop
+    0x4c, 0x36, 0x80, // JMP self
+  ]);
+  for (const offset of [0x3ffa, 0x3ffc, 0x3ffe]) {
+    prg[offset] = 0x00;
+    prg[offset + 1] = 0x80;
+  }
+  const rom = makeMinimalNesRom();
+  rom.set(prg, 16);
+  if (fourScoreCrc) {
+    // CRC32(PRG+CHR) = 0x1ebb5b42, matching "Bomberman II (USA)" in the Four Score database.
+    rom.set([0x9d, 0x77, 0x87, 0x76], rom.length - 4);
+  }
   return rom;
 }
 
@@ -206,6 +241,94 @@ test('treats binaries without cheat exports as unsupported', async () => {
     core.clearCheats();
     assert.throws(() => core.applyCheats([]), (error) =>
       error instanceof FceuxCoreError && error.code === 'CHEAT_UNAVAILABLE');
+  } finally {
+    core.dispose();
+  }
+});
+
+test('exposes the 4-player input ABI and routes P3/P4 for Four Score ROMs', async () => {
+  const instance = await instantiateFceuxWasm(wasmBytes);
+  assert.equal(instance.exports.fceux_wasm_max_players(), FCEUX_MAX_PLAYERS);
+  const core = new FceuxCore({
+    instantiate: (imports) => instantiateFceuxWasm(wasmBytes, imports),
+  });
+  try {
+    await core.initialize();
+    assert.equal(core.supportsFourPlayers(), true);
+    assert.equal(core.isFourPlayerEnabled(), false);
+
+    core.loadRom(makeFourPlayerProbeRom(true));
+    assert.equal(core.isFourPlayerEnabled(), true);
+    core.runFrame(FCEUX_INPUT.A, FCEUX_INPUT.B, FCEUX_INPUT.SELECT, FCEUX_INPUT.START);
+    assert.equal(core.readRam(0x20), FCEUX_INPUT.A);
+    assert.equal(core.readRam(0x21), FCEUX_INPUT.B);
+    assert.equal(core.readRam(0x22), FCEUX_INPUT.SELECT);
+    assert.equal(core.readRam(0x23), FCEUX_INPUT.START);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('forces Four Score on ROMs outside the built-in database', async () => {
+  const core = new FceuxCore({
+    instantiate: (imports) => instantiateFceuxWasm(wasmBytes, imports),
+  });
+  try {
+    await core.initialize();
+    core.loadRom(makeFourPlayerProbeRom(false));
+    assert.equal(core.isFourPlayerEnabled(), false);
+    core.runFrame(FCEUX_INPUT.A, FCEUX_INPUT.B, FCEUX_INPUT.SELECT, FCEUX_INPUT.START);
+    // Without Four Score the 9-16th reads return open-bus 1s.
+    assert.equal(core.readRam(0x20), FCEUX_INPUT.A);
+    assert.equal(core.readRam(0x21), FCEUX_INPUT.B);
+    assert.equal(core.readRam(0x22), 0xff);
+    assert.equal(core.readRam(0x23), 0xff);
+
+    core.setFourPlayerEnabled(true);
+    assert.equal(core.isFourPlayerEnabled(), true);
+    core.reset();
+    core.runFrame(FCEUX_INPUT.A, FCEUX_INPUT.B, FCEUX_INPUT.SELECT, FCEUX_INPUT.START);
+    assert.equal(core.readRam(0x22), FCEUX_INPUT.SELECT);
+    assert.equal(core.readRam(0x23), FCEUX_INPUT.START);
+
+    core.setFourPlayerEnabled(false);
+    assert.equal(core.isFourPlayerEnabled(), false);
+    core.reset();
+    core.runFrame(FCEUX_INPUT.A, FCEUX_INPUT.B, FCEUX_INPUT.SELECT, FCEUX_INPUT.START);
+    assert.equal(core.readRam(0x22), 0xff);
+    assert.equal(core.readRam(0x23), 0xff);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('treats binaries without 4-player exports as legacy 2-player', async () => {
+  const core = new FceuxCore({
+    instantiate: async (imports) => {
+      const instance = await instantiateFceuxWasm(wasmBytes, imports);
+      const legacyExports = { ...instance.exports };
+      for (const name of [
+        'fceux_wasm_max_players',
+        'fceux_wasm_four_player_enabled',
+        'fceux_wasm_set_four_player',
+      ]) {
+        delete legacyExports[name];
+      }
+      return { exports: legacyExports };
+    },
+  });
+  try {
+    await core.initialize();
+    core.loadRom(makeFourPlayerProbeRom(false));
+    assert.equal(core.supportsFourPlayers(), false);
+    assert.equal(core.isFourPlayerEnabled(), false);
+    core.setFourPlayerEnabled(true);
+    assert.equal(core.isFourPlayerEnabled(), false);
+    // Legacy binaries ignore ports 2/3 without throwing.
+    core.runFrame(FCEUX_INPUT.A, FCEUX_INPUT.B, FCEUX_INPUT.SELECT, FCEUX_INPUT.START);
+    assert.equal(core.readRam(0x20), FCEUX_INPUT.A);
+    assert.equal(core.readRam(0x21), FCEUX_INPUT.B);
+    assert.equal(core.readRam(0x22), 0xff);
   } finally {
     core.dispose();
   }

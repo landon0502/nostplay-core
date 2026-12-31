@@ -45,6 +45,22 @@ command -v em++ >/dev/null || { echo "em++ not on PATH" >&2; exit 2; }
 mkdir -p "$BUILD/obj" "$OUT"
 cp "$PACKAGE/native/fceux_wasm.cpp" "$SRC/src/drivers/libretro/fceux_wasm.cpp"
 
+# Patch file.cpp with the in-memory ROM hook for the build, then restore the checkout on exit.
+PATCH_FILE="$PACKAGE/native/fceux_wasm_memory_rom.patch"
+apply_upstream_patch() {
+  if git -C "$SRC" apply --reverse --check "$PATCH_FILE" >/dev/null 2>&1; then
+    return 0
+  fi
+  git -C "$SRC" apply "$PATCH_FILE"
+}
+revert_upstream_patch() {
+  if git -C "$SRC" apply --reverse --check "$PATCH_FILE" >/dev/null 2>&1; then
+    git -C "$SRC" apply --reverse "$PATCH_FILE"
+  fi
+}
+apply_upstream_patch
+trap revert_upstream_patch EXIT
+
 COMMON=(
   -O3
   -DNDEBUG
@@ -56,6 +72,8 @@ COMMON=(
   -DLOCAL_LE=1
   -DLSB_FIRST=1
   -DPATH_MAX=1024
+  # Newer emsdk moved zlib out of the default sysroot; FCEUX crc32.cpp needs it.
+  -sUSE_ZLIB=1
   -I"$SRC/src"
   -I"$SRC/src/input"
   -I"$SRC/src/boards"
@@ -68,6 +86,7 @@ CORE_CPP=(
   utils/memory.cpp utils/xstring.cpp emufile.cpp fceu.cpp fds.cpp file.cpp
   filter.cpp utils/general.cpp input.cpp utils/md5.cpp nsf.cpp palette.cpp
   ppu.cpp sound.cpp state.cpp video.cpp vsuni.cpp ines.cpp unif.cpp x6502.cpp
+  utils/unzip.cpp utils/ioapi.cpp
   drivers/libretro/libretro_input.cpp drivers/libretro/libretro.cpp
   drivers/libretro/fceux_wasm.cpp
 )
@@ -115,8 +134,9 @@ for rel in "${LIBRETRO_C[@]}"; do
   emcc "${COMMON[@]}" -std=gnu11 -c "$file" -o "$obj"
 done
 
-EXPORTS='["_malloc","_free","_fceux_wasm_init","_fceux_wasm_load_rom","_fceux_wasm_reset","_fceux_wasm_set_buttons","_fceux_wasm_set_player_buttons","_fceux_wasm_run_frame","_fceux_wasm_framebuffer_ptr","_fceux_wasm_framebuffer_len","_fceux_wasm_framebuffer_width","_fceux_wasm_framebuffer_height","_fceux_wasm_audio_ptr","_fceux_wasm_audio_len","_fceux_wasm_audio_sample_rate","_fceux_wasm_audio_channels","_fceux_wasm_capture_state","_fceux_wasm_state_ptr","_fceux_wasm_state_len","_fceux_wasm_restore_state","_fceux_wasm_battery_ptr","_fceux_wasm_load_battery","_fceux_wasm_battery_len","_fceux_wasm_dispose","_fceux_wasm_cheat_abi_version","_fceux_wasm_cheats_apply","_fceux_wasm_cheats_clear","_fceux_wasm_read_ram","_fceux_wasm_write_ram"]'
+EXPORTS='["_malloc","_free","_fceux_wasm_init","_fceux_wasm_load_rom","_fceux_wasm_reset","_fceux_wasm_set_buttons","_fceux_wasm_set_player_buttons","_fceux_wasm_run_frame","_fceux_wasm_framebuffer_ptr","_fceux_wasm_framebuffer_len","_fceux_wasm_framebuffer_width","_fceux_wasm_framebuffer_height","_fceux_wasm_audio_ptr","_fceux_wasm_audio_len","_fceux_wasm_audio_sample_rate","_fceux_wasm_audio_channels","_fceux_wasm_capture_state","_fceux_wasm_state_ptr","_fceux_wasm_state_len","_fceux_wasm_restore_state","_fceux_wasm_battery_ptr","_fceux_wasm_load_battery","_fceux_wasm_battery_len","_fceux_wasm_dispose","_fceux_wasm_cheat_abi_version","_fceux_wasm_cheats_apply","_fceux_wasm_cheats_clear","_fceux_wasm_read_ram","_fceux_wasm_write_ram","_fceux_wasm_max_players","_fceux_wasm_four_player_enabled","_fceux_wasm_set_four_player"]'
 em++ -O3 -std=c++11 --no-entry \
+  -sUSE_ZLIB=1 \
   -sSTANDALONE_WASM=1 \
   -sWASM=1 \
   -sFILESYSTEM=0 \

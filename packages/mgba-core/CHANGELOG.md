@@ -1,5 +1,13 @@
 # @nostplay/mgba-core
 
+## 1.0.4
+
+### Patch Changes
+
+- Rebind the metadata Int32Array view after `mgba_wasm_step` so frame stepping
+  that grows linear memory no longer reads a detached view and reports
+  `invalid framebuffer: undefinedxundefined`.
+
 ## 1.0.3
 
 ### Patch Changes

@@ -13,9 +13,9 @@
 #include "types.h"
 #include "fceu.h"
 #include "cheat.h"
+#include "cart.h"
 #include "driver.h"
-
-extern "C" void fceux_wasm_set_rom(const uint8_t* data, size_t size);
+#include "retro_wrapper.h"
 
 namespace {
 constexpr unsigned kMaxWidth = 512;
@@ -24,8 +24,18 @@ constexpr size_t kFrameBytes = kMaxWidth * kMaxHeight * 4;
 constexpr size_t kCheatEntryBytes = 8;
 constexpr size_t kMaxCheatEntries = 256;
 constexpr uint32_t kInternalRamSize = 0x800;
+constexpr unsigned kMaxPlayers = 4;
+// FCEUX 驱动用 eoptions 位标记 NES Four Score 输入，与驱动内 32768 判断保持一致。
+constexpr int kEOFourScore = 32768;
 
-uint32_t gButtons[2] = {0, 0};
+// 玩家 0-3 各占 8 位；端口 2/3 仅在 Four Score 或 Famicom 四打适配器启用时被 FCEUX 读取。
+uint32_t gButtons[kMaxPlayers] = {0, 0, 0, 0};
+bool gForceFourPlayer = false;
+// 记录当前 ROM 是否被 FCEUX 的 CRC32 数据库识别为 Four Score 游戏，避免强制开关覆盖自动识别结果。
+bool gDbFourScore = false;
+// 内存 ROM 由 file.cpp 的 FCEUX_WASM_MEMORY_ROM 分支读取，加载完成后立即清空，避免悬空引用。
+const uint8_t* gRomData = nullptr;
+size_t gRomSize = 0;
 
 struct CheatEntry {
   uint32_t address;
@@ -108,7 +118,7 @@ size_t audioBatchCallback(const int16_t* data, size_t frames) {
 void inputPollCallback() {}
 
 int16_t inputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id) {
-  if (port > 1 || device != RETRO_DEVICE_JOYPAD || index != 0) return 0;
+  if (port >= kMaxPlayers || device != RETRO_DEVICE_JOYPAD || index != 0) return 0;
   const uint32_t buttons = gButtons[port];
   uint32_t bit = 0;
   switch (id) {
@@ -193,11 +203,32 @@ bool environmentCallback(unsigned command, void* data) {
       return false;
   }
 }
+
+/**
+ * 启用驱动层的端口 2/3 采样。
+ * 驱动按 ROM CRC 自动识别 Four Score / Famicom 四打适配器，也允许宿主通过 gForceFourPlayer 强制开启。
+ * set_input() 会无条件关闭 Four Score，因此在启用端口后按需恢复。
+ */
+void applyFourPlayerPorts() {
+  if (!gLoaded) return;
+  if (gForceFourPlayer) {
+    eoptions |= kEOFourScore;
+  } else {
+    eoptions &= ~kEOFourScore;
+  }
+  retro_set_controller_port_device(2, RETRO_DEVICE_JOYPAD);
+  retro_set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
+  if (!gForceFourPlayer && gDbFourScore) FCEUI_SetInputFourscore(true);
+}
 }  // namespace
 
 extern "C" {
 
 void fceux_wasm_cheats_clear();
+
+/** file.cpp 的内存 ROM 分支通过以下两个入口读取宿主注册的 ROM 缓冲区。 */
+const uint8_t* fceux_wasm_rom_data() { return gRomData; }
+size_t fceux_wasm_rom_size() { return gRomSize; }
 
 /** Initialize Libretro frontend callbacks and the FCEUX core. */
 void fceux_wasm_init() {
@@ -217,17 +248,42 @@ void fceux_wasm_init() {
 int fceux_wasm_load_rom(const uint8_t* data, size_t size) {
   if (!gInitialized) fceux_wasm_init();
   if (!data || size == 0) return -1;
-  fceux_wasm_set_rom(data, size);
+  gRomData = data;
+  gRomSize = size;
   retro_game_info info = {};
   info.path = "memory.nes";
   info.data = data;
   info.size = size;
-  if (!retro_load_game(&info)) return -2;
+  const bool loaded = retro_load_game(&info);
+  gRomData = nullptr;
+  gRomSize = 0;
+  if (!loaded) {
+    gDbFourScore = false;
+    return -2;
+  }
   gLoaded = true;
   gFrameReady = false;
   // A new ROM must not inherit the previous game's read handlers or periodic write list.
   fceux_wasm_cheats_clear();
+  gDbFourScore = FCEUI_GetInputFourscore();
+  applyFourPlayerPorts();
   return 0;
+}
+
+/** 当前 ABI 支持的最大玩家数。 */
+unsigned fceux_wasm_max_players() { return kMaxPlayers; }
+
+/** 当前 ROM 是否启用四打输入（自动识别或宿主强制）；未加载时返回 0。 */
+int fceux_wasm_four_player_enabled() {
+  if (!gLoaded) return 0;
+  if (gForceFourPlayer || gDbFourScore) return 1;
+  return (GameInfo && GameInfo->inputfc == SIFC_4PLAYER) ? 1 : 0;
+}
+
+/** 强制开启/关闭 NES Four Score；关闭后仍保留驱动按 ROM CRC 自动识别的结果。 */
+void fceux_wasm_set_four_player(uint32_t enabled) {
+  gForceFourPlayer = enabled != 0;
+  applyFourPlayerPorts();
 }
 
 /** Cheat ABI version; increment on extensions, 0 means unsupported. */
@@ -282,14 +338,13 @@ int fceux_wasm_reset() {
   retro_reset();
   gFrameReady = false;
   gAudio.clear();
-  gButtons[0] = 0;
-  gButtons[1] = 0;
+  for (unsigned i = 0; i < kMaxPlayers; ++i) gButtons[i] = 0;
   return 0;
 }
 
-/** Write P1/P2 input separately; out-of-range ports are ignored to avoid corrupting core state. */
+/** Write player 0-3 input separately; out-of-range ports are ignored to avoid corrupting core state. */
 void fceux_wasm_set_player_buttons(uint32_t port, uint32_t mask) {
-  if (port > 1) return;
+  if (port >= kMaxPlayers) return;
   gButtons[port] = mask & 0xffu;
 }
 
@@ -362,8 +417,9 @@ void fceux_wasm_dispose() {
   gFrameReady = false;
   gState.clear();
   gAudio.clear();
-  gButtons[0] = 0;
-  gButtons[1] = 0;
+  for (unsigned i = 0; i < kMaxPlayers; ++i) gButtons[i] = 0;
+  gForceFourPlayer = false;
+  gDbFourScore = false;
 }
 
 }  // extern "C"
